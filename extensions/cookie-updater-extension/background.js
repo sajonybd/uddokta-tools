@@ -210,7 +210,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       // It loaded fine on the target domain!
       if (currentToolTimeout) clearTimeout(currentToolTimeout);
       await chrome.storage.session.set({ currentFlow: 'decision_made' });
-      updateStatus(`Tool ${targetTool.code} is ALIVE. Skipping...`);
+      updateStatus(`Tool ${targetTool.code} is ALIVE. Syncing working cookies to server...`);
+      await extractAndSendCookies(tab.url, targetTool);
       await skipToNextTool(tabId);
     }
   }
