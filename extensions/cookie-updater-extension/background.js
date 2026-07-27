@@ -130,6 +130,23 @@ async function skipToNextTool(tabId) {
   processNextTool(tabId);
 }
 
+async function clearCookiesForTool(tool) {
+  if (!tool.checkUrl) return;
+  try {
+    const urlObj = new URL(tool.checkUrl);
+    const domain = urlObj.hostname.replace('www.', '');
+    const cookies = await chrome.cookies.getAll({ domain });
+    for (const c of cookies) {
+       let protocol = c.secure ? "https://" : "http://";
+       let cookieDomain = c.domain.startsWith('.') ? c.domain.substring(1) : c.domain;
+       let url = protocol + cookieDomain + c.path;
+       await chrome.cookies.remove({ url, name: c.name });
+    }
+  } catch(e) {
+    console.error("Failed to clear cookies", e);
+  }
+}
+
 async function triggerToolUpdateFlow(tabId, tool) {
   updateStatus(`[Tool ${tool.code} DEAD] Updating via Digitavision...`);
   await chrome.storage.session.set({ currentFlow: 'updating_hub' });
@@ -138,10 +155,11 @@ async function triggerToolUpdateFlow(tabId, tool) {
   // Failsafe timeout for the whole update process
   currentToolTimeout = setTimeout(async () => {
     updateStatus(`Update flow timed out for ${tool.code}. Skipping...`);
+    await clearCookiesForTool(tool); // Clear local cookies so it retries next time!
     await skipToNextTool(tabId);
-  }, 30000);
+  }, 45000); // Increased timeout to 45s for slow captchas
 
-  chrome.tabs.update(tabId, { url: 'https://member.digitavision.com/page/semrush2' });
+  chrome.tabs.update(tabId, { url: `https://member.digitavision.com/page/semrush2` });
 }
 
 async function handlePageReady(tab, url) {
@@ -252,9 +270,11 @@ async function extractAndSendCookies(url, targetTool) {
       updateStatus(`Success! Cookies updated for ${targetTool.code}.`);
     } else {
       updateStatus(`Failed to update webhook: ${response.status}`);
+      await clearCookiesForTool(targetTool);
     }
   } catch (err) {
     console.error(err);
     updateStatus(`Error extracting/sending cookies: ${err.message}`);
+    await clearCookiesForTool(targetTool);
   }
 }
