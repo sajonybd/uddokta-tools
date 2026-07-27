@@ -92,8 +92,13 @@
   </div>
 
   <div class="field">
+    <label for="checkInterval">Check Interval (Minutes)</label>
+    <input type="number" id="checkInterval" value="5" min="1" />
+  </div>
+
+  <div class="field">
     <label for="toolsConfig">Tools Config (JSON Array)</label>
-    <textarea id="toolsConfig" rows="4" placeholder='[{"code":"semrush","id":"69a1..."}, {"code":"ngfsm1","id":"123..."}]'></textarea>
+    <textarea id="toolsConfig" rows="4" placeholder='[{"code":"semrush","id":"69a1...","checkUrl":"https://smrs.toolsfrog.com"}]'></textarea>
   </div>
 
   <button id="saveBtn">Save Settings</button>
@@ -101,7 +106,8 @@
 
   <hr style="margin: 16px 0; border: 0; border-top: 1px solid #eee;" />
 
-  <button id="testBtn">Start Automated Queue</button>
+  <button id="testBtn">Start Background Monitor</button>
+  <button id="stopBtn" class="stop" style="display:none;">Stop Monitor</button>
   
   <div class="status" id="statusText">Status: Idle</div>
 
