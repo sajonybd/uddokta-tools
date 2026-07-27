@@ -4,6 +4,7 @@ import { ArrowLeft, ExternalLink, Info, AlertTriangle, Lock } from "lucide-react
 import Link from "next/link";
 import dbConnect from "@/lib/mongodb";
 import Tool from "@/models/Tool";
+import Package from "@/models/Package";
 import Subscription from "@/models/Subscription";
 import { notFound, redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
