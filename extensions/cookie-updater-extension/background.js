@@ -1,55 +1,104 @@
 // background.js
 
+let extractionTimeout = null;
+
 function updateStatus(text) {
   console.log(text);
   chrome.storage.local.set({ statusMsg: text });
   chrome.runtime.sendMessage({ type: 'STATUS_UPDATE', text }).catch(() => {});
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg.type === 'TEST_FLOW') {
-    startFlow(msg.tool);
-  } else if (msg.type === 'PAGE_READY') {
+chrome.runtime.onMessage.addListener(async (msg, sender, sendResponse) => {
+  if (msg.type === 'START_QUEUE') {
+    const data = await chrome.storage.local.get(['toolsConfig']);
+    let queue = [];
+    try {
+      queue = JSON.parse(data.toolsConfig || "[]");
+    } catch (e) {
+      updateStatus("Error: Invalid JSON config.");
+      return;
+    }
+    
+    if (queue.length === 0) {
+      updateStatus("Queue is empty. Add tools in settings.");
+      return;
+    }
+    
+    await chrome.storage.session.set({ 
+      queue: queue,
+      queueIndex: 0,
+      currentFlow: 'hub'
+    });
+    
+    updateStatus(`Starting queue with ${queue.length} tools. Opening hub...`);
+    chrome.tabs.create({ url: 'https://member.digitavision.com/page/semrush2' });
+  } 
+  else if (msg.type === 'PAGE_READY') {
     handlePageReady(sender.tab, msg.url);
   }
 });
 
-async function startFlow(toolName) {
-  updateStatus(`Starting flow for ${toolName}...`);
+async function processNextTool(tabId) {
+  const { queue, queueIndex } = await chrome.storage.session.get(['queue', 'queueIndex']);
+  
+  if (!queue || queueIndex >= queue.length) {
+    updateStatus("All tools in the queue have been processed!");
+    await chrome.storage.session.remove(['queue', 'queueIndex', 'currentFlow', 'targetTool']);
+    return;
+  }
+  
+  const currentTool = queue[queueIndex];
+  updateStatus(`[${queueIndex + 1}/${queue.length}] Navigating to tool: ${currentTool.code}`);
+  
   await chrome.storage.session.set({ 
-    currentFlow: 'hub', 
-    targetTool: toolName 
+    currentFlow: 'extracting',
+    targetTool: currentTool
   });
   
-  chrome.tabs.create({ url: 'https://member.digitavision.com/page/semrush2' });
+  // Clear any existing timeout just in case
+  if (extractionTimeout) clearTimeout(extractionTimeout);
+  
+  // Set a 15-second timeout for this tool
+  extractionTimeout = setTimeout(async () => {
+    updateStatus(`[${queueIndex + 1}/${queue.length}] Timeout or Captcha detected for ${currentTool.code}. Skipping to next...`);
+    await skipToNextTool(tabId);
+  }, 15000);
+
+  chrome.tabs.update(tabId, { url: `https://member.digitavision.com/oneclick.php?tool=${currentTool.code}` });
+}
+
+async function skipToNextTool(tabId) {
+  const { queueIndex } = await chrome.storage.session.get(['queueIndex']);
+  await chrome.storage.session.set({ queueIndex: (queueIndex || 0) + 1 });
+  processNextTool(tabId);
 }
 
 async function handlePageReady(tab, url) {
-  const { currentFlow, targetTool } = await chrome.storage.session.get(['currentFlow', 'targetTool']);
+  const { currentFlow } = await chrome.storage.session.get(['currentFlow']);
   
   if (currentFlow === 'hub' && url.includes('member.digitavision.com/page')) {
-    updateStatus(`Hub loaded. Waiting 3 seconds before clicking tool...`);
-    
-    // Give it 3 seconds to ensure session is fully set
-    setTimeout(async () => {
-      updateStatus(`Navigating to tool: ${targetTool}`);
-      await chrome.storage.session.set({ currentFlow: 'extracting' });
-      chrome.tabs.update(tab.id, { url: `https://member.digitavision.com/oneclick.php?tool=${targetTool}` });
+    updateStatus(`Hub loaded. Waiting 3 seconds before starting queue...`);
+    setTimeout(() => {
+      processNextTool(tab.id);
     }, 3000);
   }
 }
 
-// Monitor navigation to see when we land on the final tool site (1clkaccess.store)
+// Monitor navigation to see when we land on the final tool site (not digitavision)
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.url && tab.url.includes('1clkaccess.store')) {
+  if (changeInfo.status === 'complete' && tab.url && !tab.url.includes('digitavision.com')) {
     const { currentFlow, targetTool } = await chrome.storage.session.get(['currentFlow', 'targetTool']);
     
+    // Check if we reached a tool page (but exclude common captcha pages if we can identify them)
     if (currentFlow === 'extracting') {
+      // Clear the timeout so it doesn't skip while we extract
+      if (extractionTimeout) clearTimeout(extractionTimeout);
+      
       updateStatus(`Reached target site! Extracting cookies in 3 seconds...`);
       
       setTimeout(async () => {
         await extractAndSendCookies(tab.url, targetTool);
-        await chrome.storage.session.remove(['currentFlow', 'targetTool']);
+        await skipToNextTool(tabId);
       }, 3000);
     }
   }
@@ -58,13 +107,10 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 async function extractAndSendCookies(url, targetTool) {
   try {
     const urlObj = new URL(url);
-    // Get all cookies for this domain
-    const cookies = await chrome.cookies.getAll({ domain: urlObj.hostname.replace('www.', '') });
+    const domainToExtract = urlObj.hostname.replace('www.', '');
     
-    // Or just all cookies for the store domain in general
-    // const cookies = await chrome.cookies.getAll({ domain: ".1clkaccess.store" });
-
-    updateStatus(`Extracted ${cookies.length} cookies. Sending to webhook...`);
+    const cookies = await chrome.cookies.getAll({ domain: domainToExtract });
+    updateStatus(`Extracted ${cookies.length} cookies for ${domainToExtract}. Sending to webhook...`);
 
     const { apiKey, webhookUrl } = await chrome.storage.local.get(['apiKey', 'webhookUrl']);
     
@@ -73,11 +119,6 @@ async function extractAndSendCookies(url, targetTool) {
       return;
     }
 
-    // Prepare payload. The backend expects { loginData: [...] }
-    // You might need to map the targetTool name to your actual MongoDB tool ID
-    // For now, we will append the targetTool as the ID. e.g. /api/tools/[targetTool]/update-cookies
-    
-    // We convert extension cookies format to the format expected by the backend (mostly the same)
     const formattedCookies = cookies.map(c => ({
       name: c.name,
       value: c.value,
@@ -89,9 +130,8 @@ async function extractAndSendCookies(url, targetTool) {
       expirationDate: c.expirationDate
     }));
 
-    // Assume webhookUrl is something like https://yourdomain.com/api/tools
-    // We append the tool ID and /update-cookies
-    const finalWebhook = `${webhookUrl}/${targetTool}/update-cookies`.replace(/([^:]\/)\/+/g, "$1");
+    // Append the MongoDB tool ID to the webhook URL
+    const finalWebhook = `${webhookUrl}/${targetTool.id}/update-cookies`.replace(/([^:]\/)\/+/g, "$1");
 
     const response = await fetch(finalWebhook, {
       method: 'POST',
@@ -105,7 +145,7 @@ async function extractAndSendCookies(url, targetTool) {
     });
 
     if (response.ok) {
-      updateStatus(`Success! Cookies updated for ${targetTool}.`);
+      updateStatus(`Success! Cookies updated for ${targetTool.code}.`);
     } else {
       updateStatus(`Failed to update webhook: ${response.status}`);
     }
@@ -114,15 +154,3 @@ async function extractAndSendCookies(url, targetTool) {
     updateStatus(`Error extracting/sending cookies: ${err.message}`);
   }
 }
-
-// Optional: Automatically detect 403s
-chrome.webRequest.onHeadersReceived.addListener(
-  function(details) {
-    if (details.statusCode === 403 && details.type === 'main_frame') {
-      // In the future, you can automatically call startFlow('toolId') here!
-      console.log('Detected 403 Forbidden on:', details.url);
-      updateStatus(`Detected 403 on ${details.url}. Needs update.`);
-    }
-  },
-  { urls: ["*://*.1clkaccess.store/*"] }
-);

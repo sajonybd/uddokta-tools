@@ -91,12 +91,17 @@
     <input type="password" id="password" />
   </div>
 
+  <div class="field">
+    <label for="toolsConfig">Tools Config (JSON Array)</label>
+    <textarea id="toolsConfig" rows="4" placeholder='[{"code":"semrush","id":"69a1..."}, {"code":"ngfsm1","id":"123..."}]'></textarea>
+  </div>
+
   <button id="saveBtn">Save Settings</button>
   <div id="save-status">Saved!</div>
 
   <hr style="margin: 16px 0; border: 0; border-top: 1px solid #eee;" />
 
-  <button id="testBtn">Test Flow (SEMRush)</button>
+  <button id="testBtn">Start Automated Queue</button>
   
   <div class="status" id="statusText">Status: Idle</div>
 
