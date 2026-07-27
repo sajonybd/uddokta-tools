@@ -3,6 +3,9 @@
 let monitorTabId = null;
 let currentToolTimeout = null;
 
+// Allow the side panel to open when clicking the extension icon
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
+
 async function setMonitoringState(isMonitoring) {
   await chrome.storage.local.set({ isMonitoring });
   chrome.runtime.sendMessage({ type: 'MONITOR_STATE', isMonitoring }).catch(() => {});
