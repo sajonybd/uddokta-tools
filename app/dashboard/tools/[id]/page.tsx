@@ -9,6 +9,7 @@ import { notFound, redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { ToolAccessLauncher } from "@/components/tool-access-launcher";
+import { ToolUpdateButton } from "@/components/tool-update-button";
 
 interface ToolAccessPageProps {
   params: Promise<{
@@ -124,6 +125,9 @@ export default async function ToolAccessPage(props: ToolAccessPageProps) {
                           Click the button below to launch {tool.name}. A new window will open.
                       </p>
                       <ToolAccessLauncher toolId={id} toolName={tool.name} loginMethod={tool.loginMethod} />
+                      {tool.thirdPartyUpdateUrl && (
+                        <ToolUpdateButton toolId={id} />
+                      )}
                       <div className="flex items-start gap-2 text-xs text-muted-foreground bg-background/50 p-2 rounded">
                           <Info className="h-4 w-4 mt-0.5" />
                           <p>

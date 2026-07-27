@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "UddoktaBD Cookie Auto-Updater",
+  "version": "1.0.0",
+  "description": "Automates checking, logging in, and updating cookies for 3rd party tools.",
+  "permissions": [
+    "storage",
+    "webRequest",
+    "cookies",
+    "tabs",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://member.digitavision.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ]
+}

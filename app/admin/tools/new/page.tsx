@@ -254,6 +254,22 @@ export default function NewToolPage() {
           </div>
         )}
 
+        <div className="space-y-2 p-4 border rounded-md bg-muted/30">
+          <h3 className="font-semibold text-lg mb-2">Auto-Update Connection</h3>
+          <div className="space-y-2">
+            <Label htmlFor="thirdPartyUpdateUrl">3rd Party Trigger URL (API Link to extract cookies)</Label>
+            <Input 
+              id="thirdPartyUpdateUrl" 
+              name="thirdPartyUpdateUrl" 
+              placeholder="https://your-3rd-party-api.com/update?tool_id=123" 
+            />
+            <p className="text-xs text-muted-foreground">
+              When a user clicks "Update Cookies" on the tool page, our backend will send a GET request to this URL, extract the <code>ct_session</code>, and automatically update the tool.
+            </p>
+          </div>
+        </div>
+
+
         <div className="flex justify-end gap-4">
             <Button type="button" variant="outline" onClick={() => router.back()}>Cancel</Button>
             <Button type="submit" disabled={loading}>

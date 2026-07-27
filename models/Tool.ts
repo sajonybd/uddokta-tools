@@ -80,6 +80,10 @@ const ToolSchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
+  thirdPartyUpdateUrl: {
+    type: String,
+    default: "",
+  },
 });
 
 // Fix for Next.js hot reload: ensure new fields are added to cached model
@@ -102,6 +106,11 @@ if (mongoose.models.Tool) {
     if (!schema.path('position')) {
         schema.add({
             position: { type: Number, default: 0 }
+        });
+    }
+    if (!schema.path('thirdPartyUpdateUrl')) {
+        schema.add({
+            thirdPartyUpdateUrl: { type: String, default: "" }
         });
     }
 }
