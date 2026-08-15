@@ -11,7 +11,8 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Loader2, Search } from "lucide-react";
 import { UserActions } from "@/components/admin/user-actions";
 import { ManageDevicesModal } from "@/components/admin/manage-devices-modal";
 
@@ -20,6 +21,7 @@ interface User {
     customId: number;
     name: string;
     email: string;
+    phone?: string;
     role: string;
     status: string;
     createdAt: string;
@@ -29,16 +31,12 @@ interface User {
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
 
   const fetchUsers = async () => {
       try {
-          const res = await fetch('/api/admin/users'); // We need a GET endpoint for this too, or use server action
-          // Since we previously implemented page as Server Component fetching DB directly, 
-          // to make it interactive with Client Component state (for block button), 
-          // we either need a GET API or pass data from Server Component to Client Component.
-          // Let's create a GET API at /api/admin/users/route.ts first or refactor.
-          // For simplicity/speed in this context, I will create the GET route quickly in next step 
-          // and assume it exists here.
+          const url = search ? `/api/admin/users?search=${encodeURIComponent(search)}` : '/api/admin/users';
+          const res = await fetch(url);
           if (res.ok) {
               const data = await res.json();
               setUsers(data);
@@ -51,8 +49,12 @@ export default function AdminUsersPage() {
   };
 
   useEffect(() => {
-     fetchUsers();
-  }, []);
+     const delayDebounceFn = setTimeout(() => {
+       fetchUsers();
+     }, 300);
+
+     return () => clearTimeout(delayDebounceFn);
+  }, [search]);
 
   const handleStatusChange = async (userId: string, newStatus: string) => {
       try {
@@ -69,12 +71,20 @@ export default function AdminUsersPage() {
       }
   }
 
-  if (loading) return <div>Loading...</div>;
-
   return (
     <div className="flex-1 space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-3xl font-bold tracking-tight">Manage Users</h2>
+      </div>
+
+      <div className="relative max-w-md">
+        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        <Input
+          placeholder="Search by ID, Name, Email, or Phone..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="pl-8"
+        />
       </div>
 
       <div className="border rounded-lg">
@@ -84,50 +94,66 @@ export default function AdminUsersPage() {
               <TableHead>UID</TableHead>
               <TableHead>Name</TableHead>
               <TableHead>Email</TableHead>
+              <TableHead>Phone</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Action</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {users.map((user) => (
-              <TableRow key={user._id}>
-                <TableCell className="font-medium">{user.customId}</TableCell>
-                <TableCell>{user.name}</TableCell>
-                <TableCell>{user.email}</TableCell>
-                <TableCell>
-                    <Badge variant={user.role === 'admin' ? 'destructive' : 'secondary'}>
-                        {user.role}
-                    </Badge>
-                </TableCell>
-                <TableCell>
-                     <Badge variant={user.status === 'blocked' ? 'destructive' : 'outline'}>
-                        {user.status || 'active'}
-                    </Badge>
-                </TableCell>
-                <TableCell>
-                     {user.status === 'blocked' ? (
-                         <Button variant="outline" size="sm" onClick={() => handleStatusChange(user._id, 'active')}>
-                             Unblock
-                         </Button>
-                     ) : (
-                         <Button variant="destructive" size="sm" onClick={() => handleStatusChange(user._id, 'blocked')}>
-                             Block
-                         </Button>
-                     )}
-                     <div className="inline-block ml-2">
-                        <ManageDevicesModal 
-                           userId={user._id.toString()} 
-                           initialMaxDevices={user.maxDevices} 
-                           onUpdate={fetchUsers} 
-                        />
-                     </div>
-                     <div className="inline-block ml-2">
-                        <UserActions id={user._id.toString()} email={user.email} />
-                     </div>
+            {loading ? (
+              <TableRow>
+                <TableCell colSpan={7} className="h-24 text-center">
+                  <Loader2 className="h-6 w-6 animate-spin mx-auto text-primary" />
                 </TableCell>
               </TableRow>
-            ))}
+            ) : users.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                  No users found.
+                </TableCell>
+              </TableRow>
+            ) : (
+              users.map((user) => (
+                <TableRow key={user._id}>
+                  <TableCell className="font-medium">{user.customId}</TableCell>
+                  <TableCell>{user.name}</TableCell>
+                  <TableCell>{user.email}</TableCell>
+                  <TableCell>{user.phone || <span className="text-muted-foreground italic text-xs">N/A</span>}</TableCell>
+                  <TableCell>
+                      <Badge variant={user.role === 'admin' ? 'destructive' : 'secondary'}>
+                          {user.role}
+                      </Badge>
+                  </TableCell>
+                  <TableCell>
+                       <Badge variant={user.status === 'blocked' ? 'destructive' : 'outline'}>
+                          {user.status || 'active'}
+                      </Badge>
+                  </TableCell>
+                  <TableCell>
+                       {user.status === 'blocked' ? (
+                           <Button variant="outline" size="sm" onClick={() => handleStatusChange(user._id, 'active')}>
+                               Unblock
+                           </Button>
+                       ) : (
+                           <Button variant="destructive" size="sm" onClick={() => handleStatusChange(user._id, 'blocked')}>
+                               Block
+                           </Button>
+                       )}
+                       <div className="inline-block ml-2">
+                          <ManageDevicesModal 
+                             userId={user._id.toString()} 
+                             initialMaxDevices={user.maxDevices} 
+                             onUpdate={fetchUsers} 
+                          />
+                       </div>
+                       <div className="inline-block ml-2">
+                          <UserActions id={user._id.toString()} email={user.email} />
+                       </div>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
           </TableBody>
         </Table>
       </div>

@@ -30,7 +30,8 @@ export default async function AdminDashboard() {
     expiringSubsCount,
     activeSessionsCount,
     recentLogins,
-    suspiciousSessions
+    suspiciousSessions,
+    recentlyExpiredSubs
   ] = await Promise.all([
     User.countDocuments(),
     Subscription.countDocuments({ status: 'active' }),
@@ -82,7 +83,17 @@ export default async function AdminDashboard() {
       {
         $limit: 10
       }
-    ])
+    ]),
+    Subscription.find({
+      $or: [
+        { status: 'expired' },
+        { endDate: { $lt: now } }
+      ]
+    })
+    .sort({ endDate: -1 })
+    .limit(10)
+    .populate('user', 'name email customId phone')
+    .lean()
   ]);
 
   // Map suspicious users
@@ -223,6 +234,64 @@ export default async function AdminDashboard() {
           </CardContent>
         </Card>
       </div>
+
+      <Card className="w-full">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-destructive">
+            <Clock className="h-5 w-5" />
+            Recently Expired Subscriptions
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>User</TableHead>
+                  <TableHead>Phone</TableHead>
+                  <TableHead>Plan/Item Type</TableHead>
+                  <TableHead>Expiration Date</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {recentlyExpiredSubs.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center text-muted-foreground h-24">
+                      No recently expired subscriptions found.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  recentlyExpiredSubs.map((sub: any) => (
+                    <TableRow key={sub._id.toString()}>
+                      <TableCell>
+                        <div className="font-medium">{sub.user?.name || 'Unknown'}</div>
+                        <div className="text-xs text-muted-foreground">{sub.user?.email || 'No email'}</div>
+                      </TableCell>
+                      <TableCell className="text-sm">
+                        {sub.user?.phone || <span className="text-muted-foreground italic text-xs">N/A</span>}
+                      </TableCell>
+                      <TableCell className="text-sm">
+                        <Badge variant="outline" className="capitalize">
+                          {sub.itemType || 'Package'}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {new Date(sub.endDate).toLocaleString()}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="destructive">
+                          Expired
+                        </Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }
