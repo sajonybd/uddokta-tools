@@ -15,6 +15,17 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, ArrowLeft, Users, Calendar, DollarSign, ExternalLink } from "lucide-react";
 import Link from "next/link";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { toast } from "sonner";
 
 export default function ToolUsersPage() {
   const router = useRouter();
@@ -24,20 +35,103 @@ export default function ToolUsersPage() {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
 
+  // Downtime Compensation states
+  const [showCompensateModal, setShowCompensateModal] = useState(false);
+  const [downtimeStart, setDowntimeStart] = useState("");
+  const [downtimeEnd, setDowntimeEnd] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [submitLoading, setSubmitLoading] = useState(false);
+  const [previewData, setPreviewData] = useState<any>(null);
+
+  const getLocalISOString = (date: Date) => {
+    const tzOffset = date.getTimezoneOffset() * 60000;
+    return new Date(date.getTime() - tzOffset).toISOString().slice(0, 16);
+  };
+
+  const openCompensateModal = () => {
+    const end = new Date();
+    const start = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000); // 3 days ago default
+    setDowntimeEnd(getLocalISOString(end));
+    setDowntimeStart(getLocalISOString(start));
+    setPreviewData(null);
+    setShowCompensateModal(true);
+  };
+
+  const fetchUsersData = async () => {
+    try {
+      const res = await fetch(`/api/admin/tools/${id}/users`);
+      if (!res.ok) throw new Error("Failed to load users");
+      const data = await res.json();
+      setData(data);
+    } catch (err) {
+      console.error(err);
+      toast.error("Failed to load users list");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!id) return;
-    fetch(`/api/admin/tools/${id}/users`)
-      .then(res => res.json())
-      .then(data => {
-        setData(data);
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error(err);
-        alert("Failed to load users list");
-        router.push("/admin/tools");
+    fetchUsersData();
+  }, [id]);
+
+  const handlePreview = async () => {
+    if (!downtimeStart || !downtimeEnd) return;
+    setPreviewLoading(true);
+    setPreviewData(null);
+    try {
+      const res = await fetch(`/api/admin/tools/${id}/compensate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          downtimeStart,
+          downtimeEnd,
+          preview: true,
+        }),
       });
-  }, [id, router]);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to calculate preview");
+      setPreviewData(data);
+      toast.success(data.message || "Preview loaded successfully.");
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || "Error generating preview");
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (!downtimeStart || !downtimeEnd) return;
+    if (!confirm(`Are you sure you want to apply compensation to ${previewData?.updatedCount} subscriptions? This will update database records and cannot be undone.`)) return;
+
+    setSubmitLoading(true);
+    try {
+      const res = await fetch(`/api/admin/tools/${id}/compensate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          downtimeStart,
+          downtimeEnd,
+          preview: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to apply compensation");
+      toast.success(data.message || "Compensation applied successfully!");
+      setShowCompensateModal(false);
+      setPreviewData(null);
+      // Reload users list
+      setLoading(true);
+      fetchUsersData();
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || "Error applying compensation");
+    } finally {
+      setSubmitLoading(false);
+    }
+  };
 
   if (loading) return <div className="flex h-screen items-center justify-center"><Loader2 className="animate-spin h-8 w-8" /></div>;
   if (!data || !data.tool) return <div className="p-8 text-center text-red-500">Tool not found</div>;
@@ -59,14 +153,19 @@ export default function ToolUsersPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => router.push("/admin/tools")}>
-          <ArrowLeft className="h-5 w-5" />
-        </Button>
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">Active Users: {tool.name}</h2>
-          <p className="text-muted-foreground text-sm">List of users who currently have active access to this tool.</p>
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <Button variant="ghost" size="icon" onClick={() => router.push("/admin/tools")}>
+            <ArrowLeft className="h-5 w-5" />
+          </Button>
+          <div>
+            <h2 className="text-3xl font-bold tracking-tight">Active Users: {tool.name}</h2>
+            <p className="text-muted-foreground text-sm">List of users who currently have active access to this tool.</p>
+          </div>
         </div>
+        <Button onClick={openCompensateModal} className="bg-amber-600 hover:bg-amber-700 text-white font-medium shadow-sm transition-colors">
+          Compensate Downtime
+        </Button>
       </div>
 
       <div className="grid gap-4 md:grid-cols-3">
@@ -187,6 +286,132 @@ export default function ToolUsersPage() {
           </TableBody>
         </Table>
       </div>
+
+      <Dialog open={showCompensateModal} onOpenChange={(open) => {
+        setShowCompensateModal(open);
+        if (!open) {
+          setPreviewData(null);
+        }
+      }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Compensate Downtime: {tool.name}</DialogTitle>
+            <DialogDescription>
+              Select the period during which the tool was down. The system will calculate lost time for all overlapping subscriptions and add those days back.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid gap-4 py-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="downtime-start">Downtime Start Date & Time</Label>
+                <Input
+                  id="downtime-start"
+                  type="datetime-local"
+                  value={downtimeStart}
+                  onChange={(e) => {
+                    setDowntimeStart(e.target.value);
+                    setPreviewData(null);
+                  }}
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="downtime-end">Downtime End Date & Time (Today)</Label>
+                <Input
+                  id="downtime-end"
+                  type="datetime-local"
+                  value={downtimeEnd}
+                  onChange={(e) => {
+                    setDowntimeEnd(e.target.value);
+                    setPreviewData(null);
+                  }}
+                  required
+                />
+              </div>
+            </div>
+
+            {previewLoading && (
+              <div className="flex justify-center items-center py-6 text-sm text-muted-foreground gap-2">
+                <Loader2 className="animate-spin h-4 w-4" /> Calculating compensation preview...
+              </div>
+            )}
+
+            {previewData && (
+              <div className="space-y-4 border rounded-lg p-4 bg-muted/30">
+                <div className="flex justify-between items-center">
+                  <h4 className="text-sm font-semibold">Compensation Summary</h4>
+                  <Badge variant="secondary">
+                    {previewData.updatedCount} Subscriptions Affected
+                  </Badge>
+                </div>
+
+                {previewData.updatedCount > 0 ? (
+                  <div className="max-h-[200px] overflow-y-auto border rounded bg-background">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead className="py-2 text-xs">User</TableHead>
+                          <TableHead className="py-2 text-xs">Overlap Days</TableHead>
+                          <TableHead className="py-2 text-xs">Original End</TableHead>
+                          <TableHead className="py-2 text-xs">New End</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {previewData.details.map((item: any, idx: number) => (
+                          <TableRow key={idx} className="text-xs">
+                            <TableCell className="py-2">
+                              <div>
+                                <p className="font-medium">{item.user?.name || "N/A"}</p>
+                                <p className="text-[10px] text-muted-foreground">{item.user?.email}</p>
+                              </div>
+                            </TableCell>
+                            <TableCell className="py-2 font-semibold text-amber-600 dark:text-amber-400">
+                              +{item.overlapDays} days
+                            </TableCell>
+                            <TableCell className="py-2 text-muted-foreground">
+                              {new Date(item.originalEnd).toLocaleDateString()}
+                              {item.wasExpired && <Badge variant="destructive" className="ml-1 text-[8px] px-1 py-0 scale-90">Expired</Badge>}
+                            </TableCell>
+                            <TableCell className="py-2 font-medium">
+                              {new Date(item.newEnd).toLocaleDateString()}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                ) : (
+                  <p className="text-sm text-center py-4 text-muted-foreground">
+                    No active subscriptions found during this downtime period.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handlePreview}
+              disabled={previewLoading || submitLoading || !downtimeStart || !downtimeEnd}
+            >
+              {previewLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Preview Compensation
+            </Button>
+            <Button
+              type="button"
+              onClick={handleConfirm}
+              disabled={submitLoading || previewLoading || !previewData || previewData.updatedCount === 0}
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              {submitLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Apply Compensation
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
