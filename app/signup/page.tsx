@@ -18,11 +18,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { GoogleSignInButton } from "@/components/auth-buttons";
 import { signIn } from "next-auth/react";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { HelpCircle, Eye, EyeOff } from "lucide-react";
 
 const formSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters"),
-  email: z.string().email(),
-  phone: z.string().min(10, "Valid phone number is required"),
+  email: z.string().email("Please enter a valid email address"),
+  phone: z.string().min(10, "Valid WhatsApp number is required (min 10 digits)"),
   password: z.string().min(6, "Password must be at least 6 characters"),
 });
 
@@ -30,6 +37,7 @@ export default function SignupPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -111,75 +119,168 @@ export default function SignupPage() {
             </div>
           </div>
 
-          <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-              <FormField
-                control={form.control}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Full Name</FormLabel>
-                    <FormControl>
-                      <Input placeholder="John Doe" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          <TooltipProvider delayDuration={150}>
+            <Form {...form}>
+              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+                <FormField
+                  control={form.control}
+                  name="name"
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className="flex items-center gap-1.5">
+                        <FormLabel className="flex items-center">
+                          Full Name <span className="text-destructive ml-0.5">*</span>
+                        </FormLabel>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              className="text-muted-foreground hover:text-foreground inline-flex items-center cursor-help transition-colors"
+                            >
+                              <HelpCircle className="h-3.5 w-3.5" />
+                              <span className="sr-only">Full Name information</span>
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            Enter your legal or display name
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                      <FormControl>
+                        <Input placeholder="John Doe" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <FormField
-                control={form.control}
-                name="email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Email address</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="you@example.com"
-                        type="email"
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+                <FormField
+                  control={form.control}
+                  name="email"
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className="flex items-center gap-1.5">
+                        <FormLabel className="flex items-center">
+                          Email address <span className="text-destructive ml-0.5">*</span>
+                        </FormLabel>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              className="text-muted-foreground hover:text-foreground inline-flex items-center cursor-help transition-colors"
+                            >
+                              <HelpCircle className="h-3.5 w-3.5" />
+                              <span className="sr-only">Email information</span>
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            Used for account login, receipts, and order updates
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                      <FormControl>
+                        <Input
+                          placeholder="you@example.com"
+                          type="email"
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <FormField
-                control={form.control}
-                name="phone"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Phone Number</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="+8801..."
-                        type="tel"
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+                <FormField
+                  control={form.control}
+                  name="phone"
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className="flex items-center gap-1.5">
+                        <FormLabel className="flex items-center">
+                          WhatsApp Number <span className="text-destructive ml-0.5">*</span>
+                        </FormLabel>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              className="text-muted-foreground hover:text-foreground inline-flex items-center cursor-help transition-colors"
+                            >
+                              <HelpCircle className="h-3.5 w-3.5" />
+                              <span className="sr-only">WhatsApp Number information</span>
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            Required for instant order delivery, security alerts, and support
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                      <FormControl>
+                        <Input
+                          placeholder="01XXXXXXXXX or +8801XXXXXXXXX"
+                          type="tel"
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <FormField
-                control={form.control}
-                name="password"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Password</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="********"
-                        type="password"
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+                <FormField
+                  control={form.control}
+                  name="password"
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className="flex items-center gap-1.5">
+                        <FormLabel className="flex items-center">
+                          Password <span className="text-destructive ml-0.5">*</span>
+                        </FormLabel>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              className="text-muted-foreground hover:text-foreground inline-flex items-center cursor-help transition-colors"
+                            >
+                              <HelpCircle className="h-3.5 w-3.5" />
+                              <span className="sr-only">Password information</span>
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            Must be at least 6 characters long
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                      <FormControl>
+                        <div className="relative">
+                          <Input
+                            placeholder="********"
+                            type={showPassword ? "text" : "password"}
+                            {...field}
+                            className="pr-10"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                            tabIndex={-1}
+                          >
+                            {showPassword ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                            <span className="sr-only">Toggle password visibility</span>
+                          </button>
+                        </div>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
               {error && (
                 <div className="text-sm text-destructive text-center">
@@ -196,7 +297,8 @@ export default function SignupPage() {
               </Button>
             </form>
           </Form>
-        </div>
+        </TooltipProvider>
+      </div>
       </div>
     </div>
   );

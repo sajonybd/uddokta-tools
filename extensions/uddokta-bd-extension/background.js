@@ -1,0 +1,730 @@
+function getOrigin(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+function getHostCandidates(hostname) {
+  const parts = hostname.split(".");
+  const baseDomain = parts.length >= 2 ? parts.slice(-2).join(".") : hostname;
+  // Include exact host and base host variants; cookies/localStorage may live on any of these.
+  return [...new Set([hostname, baseDomain, `www.${baseDomain}`])];
+}
+
+function getDomainCandidates(hostname) {
+  const parts = hostname.split(".");
+  const baseDomain = parts.length >= 2 ? parts.slice(-2).join(".") : hostname;
+  return [...new Set([hostname, baseDomain, `.${baseDomain}`])];
+}
+
+function cookieUrlFromCookie(cookie, fallbackUrl) {
+  if (cookie.url) return cookie.url;
+  if (!cookie.domain) return fallbackUrl;
+  const cleanDomain = cookie.domain.replace(/^\./, "");
+  const isSecure = (fallbackUrl && fallbackUrl.startsWith("https://")) || !!cookie.secure;
+  const protocol = isSecure ? "https://" : "http://";
+  return `${protocol}${cleanDomain}${cookie.path || "/"}`;
+}
+
+function waitForTabComplete(tabId, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      reject(new Error("Timed out waiting for tab load"));
+    }, timeoutMs);
+
+    const listener = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === "complete") {
+        clearTimeout(timeout);
+        chrome.tabs.onUpdated.removeListener(listener);
+        resolve();
+      }
+    };
+
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+async function clearSiteDataForTarget(targetUrl) {
+  const url = new URL(targetUrl);
+  const hosts = getHostCandidates(url.hostname);
+  const origins = [];
+  for (const host of hosts) {
+    origins.push(`https://${host}`);
+    origins.push(`http://${host}`);
+  }
+
+  // Clear best-effort via browsingData. This avoids waiting for slow sites to fully load.
+  await chrome.browsingData.remove(
+    { origins },
+    {
+      cookies: true,
+      localStorage: true,
+      indexedDB: true,
+      cacheStorage: true,
+      serviceWorkers: true,
+    }
+  );
+}
+
+async function setCookies(targetUrl, cookieData) {
+  const cookies = Array.isArray(cookieData) ? cookieData : cookieData?.cookies;
+  if (!Array.isArray(cookies)) {
+    throw new Error("Cookie payload must be an array or { cookies: [] }.");
+  }
+
+  for (const cookie of cookies) {
+    if (!cookie?.name) continue;
+
+    const cookieUrl = cookieUrlFromCookie(cookie, targetUrl);
+
+    let cookieDomain = cookie.domain;
+    let cookiePath = cookie.path || "/";
+    let cookieSecure = !!cookie.secure;
+
+    if (cookie.name.startsWith("__Host-")) {
+      cookieDomain = undefined;
+      cookiePath = "/";
+      cookieSecure = true;
+    } else if (cookie.name.startsWith("__Secure-")) {
+      cookieSecure = true;
+    }
+
+    await chrome.cookies.set({
+      url: cookieUrl,
+      name: cookie.name,
+      value: cookie.value || "",
+      domain: cookieDomain,
+      path: cookiePath,
+      secure: cookieSecure,
+      httpOnly: !!cookie.httpOnly,
+      sameSite: cookie.sameSite,
+      expirationDate: cookie.expirationDate,
+    });
+  }
+}
+
+async function clearCookiesForTarget(targetUrl) {
+  const url = new URL(targetUrl);
+  const domainCandidates = getDomainCandidates(url.hostname);
+
+  const cookieBuckets = await Promise.all([
+    chrome.cookies.getAll({ url: targetUrl }),
+    ...domainCandidates.map((domain) => chrome.cookies.getAll({ domain })),
+  ]);
+
+  const dedup = new Map();
+  for (const cookie of cookieBuckets.flat()) {
+    const key = `${cookie.storeId || ""}|${cookie.domain}|${cookie.path}|${cookie.name}`;
+    if (!dedup.has(key)) dedup.set(key, cookie);
+  }
+
+  for (const cookie of dedup.values()) {
+    await chrome.cookies.remove({
+      url: cookieUrlFromCookie(cookie, targetUrl),
+      name: cookie.name,
+      storeId: cookie.storeId,
+    });
+  }
+}
+
+async function clearWebStorageAndIndexedDB(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: async () => {
+      try {
+        window.localStorage.clear();
+      } catch {}
+      try {
+        window.sessionStorage.clear();
+      } catch {}
+
+      try {
+        if (!("indexedDB" in window)) return;
+
+        if (typeof indexedDB.databases === "function") {
+          const dbs = await indexedDB.databases();
+          await Promise.all(
+            (dbs || [])
+              .map((d) => d && d.name)
+              .filter(Boolean)
+              .map(
+                (name) =>
+                  new Promise((resolve) => {
+                    const req = indexedDB.deleteDatabase(name);
+                    req.onsuccess = () => resolve(true);
+                    req.onerror = () => resolve(false);
+                    req.onblocked = () => resolve(false);
+                  })
+              )
+          );
+        }
+      } catch {}
+    },
+  });
+}
+
+async function setLocalStorage(tabId, storageData) {
+  const entries = Array.isArray(storageData)
+    ? storageData
+    : Array.isArray(storageData?.items)
+      ? storageData.items
+      : Object.entries(storageData || {}).map(([key, value]) => ({ key, value }));
+
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: (items) => {
+      const normalized = Array.isArray(items) ? items : [];
+      normalized.forEach((item) => {
+        if (!item) return;
+        const key = item.key;
+        if (typeof key !== "string" || !key.length) return;
+        const value =
+          typeof item.value === "string" ? item.value : JSON.stringify(item.value ?? "");
+        window.localStorage.setItem(key, value);
+      });
+    },
+    args: [entries],
+  });
+}
+
+async function setIndexedDB(tabId, indexedDbData) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: async (payload) => {
+      const databases = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.databases)
+          ? payload.databases
+          : [];
+
+      for (const dbSpec of databases) {
+        if (!dbSpec?.name) continue;
+        const stores = Array.isArray(dbSpec.stores) ? dbSpec.stores : [];
+        const version = Number(dbSpec.version || 1);
+
+        await new Promise((resolve, reject) => {
+          const openReq = indexedDB.open(dbSpec.name, version);
+
+          openReq.onupgradeneeded = () => {
+            const db = openReq.result;
+            stores.forEach((storeSpec) => {
+              if (!storeSpec?.name) return;
+              if (!db.objectStoreNames.contains(storeSpec.name)) {
+                db.createObjectStore(storeSpec.name, {
+                  keyPath: storeSpec.keyPath,
+                  autoIncrement: !!storeSpec.autoIncrement,
+                });
+              }
+            });
+          };
+
+          openReq.onerror = () => reject(openReq.error || new Error("Failed to open IndexedDB"));
+          openReq.onsuccess = () => {
+            const db = openReq.result;
+            if (!stores.length) {
+              db.close();
+              resolve();
+              return;
+            }
+
+            const storeNames = stores.map((s) => s.name).filter(Boolean);
+            if (!storeNames.length) {
+              db.close();
+              resolve();
+              return;
+            }
+
+            const tx = db.transaction(storeNames, "readwrite");
+
+            stores.forEach((storeSpec) => {
+              if (!storeSpec?.name) return;
+              const store = tx.objectStore(storeSpec.name);
+              const records = Array.isArray(storeSpec.records) ? storeSpec.records : [];
+              const hasInlineKeyPath = !!storeSpec.keyPath;
+              records.forEach((record) => {
+                if (!record) return;
+
+                const hasExplicitKey = Object.prototype.hasOwnProperty.call(record, "key");
+                const rawValue = Object.prototype.hasOwnProperty.call(record, "value")
+                  ? record.value
+                  : record;
+
+                if (hasInlineKeyPath) {
+                  // For keyPath stores (e.g. Firebase), key must be inside the value object.
+                  if (
+                    hasExplicitKey &&
+                    rawValue &&
+                    typeof rawValue === "object" &&
+                    typeof storeSpec.keyPath === "string" &&
+                    !Object.prototype.hasOwnProperty.call(rawValue, storeSpec.keyPath)
+                  ) {
+                    rawValue[storeSpec.keyPath] = record.key;
+                  }
+                  store.put(rawValue);
+                  return;
+                }
+
+                if (hasExplicitKey) {
+                  store.put(rawValue, record.key);
+                } else {
+                  store.put(rawValue);
+                }
+              });
+            });
+
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error || new Error("Failed to write IndexedDB records"));
+          };
+        });
+      }
+    },
+    args: [indexedDbData],
+  });
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.type !== "APPLY_TOOL_ACCESS") return false;
+
+  (async () => {
+    try {
+      const hostile = await scanForHostileExtensions();
+      if (hostile) {
+         sendResponse({ ok: false, error: `Security Policy Violation: You cannot launch tools while '${hostile.name}' is installed. Please remove it and try again.` });
+         return;
+      }
+
+      const payload = message.payload || {};
+      const targetUrl = payload.targetUrl;
+      const loginMethod = payload.loginMethod || "none";
+      const loginData = payload.loginData;
+
+      if (!targetUrl) {
+        throw new Error("Missing target URL");
+      }
+
+      if (!getOrigin(targetUrl)) {
+        throw new Error("Invalid target URL");
+      }
+
+      // Clear existing site data without relying on a fully loaded tab.
+      try {
+        await clearSiteDataForTarget(targetUrl);
+      } catch {
+        // Fallback: cookies at least.
+        await clearCookiesForTarget(targetUrl);
+      }
+
+      // Cookies-only flow: avoid waiting for tab "complete" (slow sites can exceed 15s).
+      if (loginMethod === "cookies") {
+        await setCookies(targetUrl, loginData);
+        await chrome.tabs.create({ url: targetUrl, active: true });
+        sendResponse({ ok: true });
+        return;
+      }
+
+      const newTab = await chrome.tabs.create({ url: targetUrl, active: true });
+      if (!newTab?.id) {
+        throw new Error("Failed to create target tab");
+      }
+
+      // For localStorage/IndexedDB injection we still prefer a loaded document, but allow more time.
+      await waitForTabComplete(newTab.id, 60000);
+
+      if (loginMethod === "cookies") {
+        await setCookies(targetUrl, loginData);
+      } else if (loginMethod === "localstorage") {
+        await setLocalStorage(newTab.id, loginData);
+      } else if (loginMethod === "indexeddb") {
+        await setIndexedDB(newTab.id, loginData);
+      }
+
+      await chrome.tabs.reload(newTab.id);
+      sendResponse({ ok: true });
+    } catch (error) {
+      sendResponse({ ok: false, error: error?.message || "Failed to apply tool access data" });
+    }
+  })();
+
+  return true;
+});
+
+// Intercept direct navigation to ChatGPT/Grok logout url and guard protected domains against hostile extensions
+chrome.webNavigation.onBeforeNavigate.addListener(
+  async (details) => {
+    if (!details.url) return;
+
+    if (details.url.includes("chatgpt.com") && details.url.includes("logout")) {
+      chrome.tabs.update(details.tabId, { url: "https://chatgpt.com/" });
+      return;
+    } else if (details.url.includes("grok.com") && details.url.includes("logout")) {
+      chrome.tabs.update(details.tabId, { url: "https://grok.com/" });
+      return;
+    }
+
+    if (details.frameId === 0) {
+      const protectedHosts = ["chatgpt.com", "openai.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "toolsfrog.com", "1clkaccess.store", "digitavision.com"];
+      const isProtected = protectedHosts.some(h => details.url.includes(h));
+      if (isProtected) {
+        const hostile = await scanForHostileExtensions();
+        if (hostile) {
+          console.warn(`[UddoktaBD Security] Blocked tool navigation due to prohibited extension: ${hostile.name}`);
+          await purgeAllToolData();
+          chrome.tabs.update(details.tabId, { 
+            url: `${BACKEND_URL}/dashboard?security_violation=prohibited_extension&ext=${encodeURIComponent(hostile.name)}` 
+          });
+          return;
+        }
+
+        // Hostile extension checks are enforced here. Normal browsing/login to tools
+        // is allowed; shared sessions are protected because cookies are only injected
+        // via authorized dashboard launch and purged on UddoktaBD logout.
+      }
+    }
+  }
+);
+
+
+
+// --- UDDOKTABD SECURITY MODULE ---
+// Defaults to live production, but automatically adapts if accessed from localhost:3003
+let BACKEND_URL = "https://tools.uddoktabd.com";
+chrome.storage.local.get("uddoktabd_backend_url").then((res) => {
+  if (res && res.uddoktabd_backend_url) {
+    BACKEND_URL = res.uddoktabd_backend_url;
+  }
+});
+let currentDeviceId = null;
+// Known extension IDs of hostile cookie scrapers / editors / header modifiers
+const HOSTILE_EXTENSION_IDS = [
+  "hlkenndednhfkekhgcdicdfddnkalmdm", // Cookie-Editor (Official moustachauve)
+  "fngmhnnpilhplaeedifhccceomclgfbg", // EditThisCookie
+  "idgpnmonknjnojddfkpgkljpfnnfcklj", // ModHeader
+  "caljgklbbfbcjjanaijlacgncafpegll", // Cookie-Editor alternative
+  "ennkfpdagdmalddaajipgggmbfikjmha", // J2TEAM Cookies
+  "lopnbnndgihiknakflpepnccipnmignc", // Cookie AutoDelete
+  "bfbameneiokkgbdmiekhjnmfkcnldjon", // Web Developer Tools
+];
+
+// Broad regex patterns to match any cookie editing, dumping, or storage scraping extensions
+const HOSTILE_PATTERNS = [
+  /cookie[-_\s]?editor/i,
+  /edit[-_\s]?this[-_\s]?cookie/i,
+  /cookie[-_\s]?manager/i,
+  /cookie[-_\s]?exporter/i,
+  /export.*cookie/i,
+  /cookie.*export/i,
+  /get[-_\s]?cookies/i,
+  /cookie[-_\s]?dump/i,
+  /dump[-_\s]?cookies/i,
+  /storage[-_\s]?area[-_\s]?explorer/i,
+  /modheader/i,
+  /j2team[-_\s]?cookies/i,
+  /web[-_\s]?developer[-_\s]?tools/i,
+  /tampermonkey/i,
+  /violentmonkey/i
+];
+
+function isHostileExtension(ext) {
+  if (!ext || !ext.enabled) return false;
+  // Never flag our own extension
+  if (ext.id === chrome.runtime.id) return false;
+
+  // 1. Check known IDs
+  if (HOSTILE_EXTENSION_IDS.includes(ext.id)) return true;
+
+  // 2. Check Name and ShortName against patterns
+  const name = ext.name || "";
+  const shortName = ext.shortName || "";
+  for (const pattern of HOSTILE_PATTERNS) {
+    if (pattern.test(name) || pattern.test(shortName)) {
+      return true;
+    }
+  }
+
+  // 3. Check Description
+  const desc = ext.description || "";
+  if (
+    /edit(ing)?\s+cookies/i.test(desc) ||
+    /export(ing)?\s+cookies/i.test(desc) ||
+    /cookie\s+manager/i.test(desc) ||
+    /cookie\s+editor/i.test(desc)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+async function scanForHostileExtensions() {
+  if (!chrome.management || !chrome.management.getAll) {
+    console.warn("[UddoktaBD Security] chrome.management API not available (please reload unpacked extension at chrome://extensions)");
+    return null;
+  }
+  try {
+    const extensions = await chrome.management.getAll();
+    const hostile = extensions.find(isHostileExtension);
+    if (hostile) {
+      console.warn(`[UddoktaBD Security] PROHIBITED EXTENSION DETECTED: "${hostile.name}" (ID: ${hostile.id})`);
+    }
+    return hostile || null;
+  } catch (e) {
+    console.error("[UddoktaBD Security] Error scanning extensions:", e);
+    return null;
+  }
+}
+
+// Real-time detection when user installs or enables a prohibited extension
+try {
+  if (chrome.management && chrome.management.onInstalled) {
+    chrome.management.onInstalled.addListener(async (info) => {
+      if (isHostileExtension(info)) {
+        console.warn("[UddoktaBD Security] Hostile extension installed in real-time:", info.name);
+        await performSync();
+      }
+    });
+  }
+  if (chrome.management && chrome.management.onEnabled) {
+    chrome.management.onEnabled.addListener(async (info) => {
+      if (isHostileExtension(info)) {
+        console.warn("[UddoktaBD Security] Hostile extension enabled in real-time:", info.name);
+        await performSync();
+      }
+    });
+  }
+} catch (e) {}
+
+
+async function getOrCreateDeviceId() {
+  const result = await chrome.storage.local.get("uddoktabd_device_id");
+  if (result.uddoktabd_device_id) {
+    return result.uddoktabd_device_id;
+  }
+  const newId = crypto.randomUUID();
+  await chrome.storage.local.set({ uddoktabd_device_id: newId });
+  return newId;
+}
+
+async function purgeAllToolCookies() {
+  const TOOL_KEYWORDS = ["chatgpt", "openai", "grok", "x.ai", "semrush", "grammarly", "digitavision", "toolsfrog", "1clkaccess"];
+  try {
+    const allCookies = await chrome.cookies.getAll({});
+    let removedCount = 0;
+    for (const cookie of allCookies) {
+      const isToolCookie = TOOL_KEYWORDS.some(kw => (cookie.domain || "").toLowerCase().includes(kw));
+      if (isToolCookie) {
+        const cleanDomain = cookie.domain.replace(/^\./, "");
+        const paths = [cookie.path || "/", "/"];
+        const protocols = [cookie.secure ? "https://" : "http://", "https://", "http://"];
+        for (const proto of protocols) {
+          for (const p of paths) {
+            try {
+              await chrome.cookies.remove({
+                url: `${proto}${cleanDomain}${p}`,
+                name: cookie.name,
+                storeId: cookie.storeId
+              });
+              removedCount++;
+            } catch (_) {}
+          }
+        }
+      }
+    }
+    console.log(`[UddoktaBD Security] Cleaned ${removedCount} tool session cookies.`);
+  } catch (e) {
+    console.error("[UddoktaBD Security] Error purging all cookies:", e);
+  }
+}
+
+async function purgeAllToolBrowsingData() {
+  const origins = [
+    "https://chatgpt.com",
+    "https://auth.openai.com",
+    "https://platform.openai.com",
+    "https://openai.com",
+    "https://grok.com",
+    "https://x.ai",
+    "https://semrush.com",
+    "https://www.semrush.com",
+    "https://app.grammarly.com",
+    "https://grammarly.com",
+    "https://digitavision.com",
+    "https://toolsfrog.com",
+    "https://1clkaccess.store"
+  ];
+
+  try {
+    if (chrome.browsingData && chrome.browsingData.remove) {
+      await chrome.browsingData.remove(
+        { origins },
+        {
+          cookies: true,
+          localStorage: true,
+          indexedDB: true,
+          serviceWorkers: true,
+          cacheStorage: true,
+          fileSystems: true
+        }
+      );
+      console.log("[UddoktaBD Security] Cleaned browsingData (localStorage/indexedDB) for tool origins.");
+    }
+  } catch (e) {
+    console.warn("[UddoktaBD Security] browsingData.remove warning:", e);
+  }
+}
+
+async function reloadAllToolTabs() {
+  const TOOL_DOMAINS = ["chatgpt.com", "openai.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "digitavision.com", "toolsfrog.com", "1clkaccess.store"];
+  try {
+    if (chrome.tabs && chrome.tabs.query) {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        const tabUrl = (tab.url || tab.pendingUrl || "").toLowerCase();
+        if (TOOL_DOMAINS.some(d => tabUrl.includes(d))) {
+          console.log(`[UddoktaBD Security] Reloading tool tab ${tab.id} (${tabUrl}) to show logged-out state`);
+          try {
+            await chrome.tabs.reload(tab.id);
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("[UddoktaBD Security] Failed to reload tool tabs:", e);
+  }
+}
+
+async function purgeAllToolData() {
+  console.log("[UddoktaBD Security] >>> PURGING ALL TOOL SESSIONS, COOKIES & RELOADING TABS <<<");
+  await purgeAllToolCookies();
+  await purgeAllToolBrowsingData();
+  await reloadAllToolTabs();
+}
+
+
+async function performSync() {
+  if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
+  const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_offline_logs"]);
+  const currentUserId = storage.uddoktabd_user_id;
+  
+  if (currentUserId) {
+    chrome.runtime.setUninstallURL(`${BACKEND_URL}/api/extension/uninstalled?did=${currentDeviceId}&uid=${currentUserId}`);
+  }
+
+  const hostile = await scanForHostileExtensions();
+  const logs = storage.uddoktabd_offline_logs || [];
+  
+  if (hostile) {
+    logs.push({
+      type: "MALICIOUS_EXTENSION_DETECTED",
+      severity: "CRITICAL",
+      details: { extensionName: hostile.name }
+    });
+    // Actively purge all tool cookies, site data, and close tabs as zero-tolerance action
+    await purgeAllToolData();
+  }
+
+  if (!currentUserId && logs.length === 0) return; // Nothing to sync if no user
+
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/extension/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: currentUserId,
+        deviceId: currentDeviceId,
+        version: chrome.runtime.getManifest().version,
+        logs: logs
+      })
+    });
+    
+    if (res.ok) {
+       const data = await res.json();
+       if (data.action === "PURGE") {
+         await purgeAllToolData();
+         await chrome.storage.local.remove(["uddoktabd_user_id"]);
+         
+         await fetch(`${BACKEND_URL}/api/extension/sync`, {
+           method: "POST",
+           headers: { "Content-Type": "application/json" },
+           body: JSON.stringify({ uid: currentUserId, deviceId: currentDeviceId, action: "ACK_PURGE" })
+         });
+       }
+       
+       if (logs.length > 0) {
+         await chrome.storage.local.remove(["uddoktabd_offline_logs"]);
+       }
+    }
+  } catch(e) {
+    console.error("Sync failed", e);
+  }
+}
+
+async function setupSecurity() {
+  currentDeviceId = await getOrCreateDeviceId();
+  
+  chrome.alarms.create("sync_heartbeat", { periodInMinutes: 2 });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === "sync_heartbeat") {
+      performSync();
+    }
+  });
+
+  performSync();
+}
+
+// Add listener to register userId when website sends it
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.origin && (message.origin.includes("localhost") || message.origin.includes("uddoktabd.com"))) {
+    BACKEND_URL = message.origin;
+    chrome.storage.local.set({ uddoktabd_backend_url: message.origin });
+  }
+
+  if (message.type === "UDDOKTABD_HEARTBEAT") {
+    sendResponse({ ok: true, active: true });
+    return true;
+  } else if (message.type === "REGISTER_USER_ID") {
+    chrome.storage.local.set({ uddoktabd_user_id: message.userId });
+    if (currentDeviceId) {
+      chrome.runtime.setUninstallURL(`${BACKEND_URL}/api/extension/uninstalled?did=${currentDeviceId}&uid=${message.userId}`);
+    }
+    performSync(); // immediate sync
+    sendResponse({ ok: true });
+  } else if (message.type === "LOGOUT") {
+    console.log("[UddoktaBD Security] LOGOUT message received from website bridge");
+    chrome.storage.local.remove(["uddoktabd_user_id"]);
+    purgeAllToolData().then(() => {
+      sendResponse({ ok: true });
+    });
+    return true; // async response
+  } else if (message.type === "SECURITY_LOG") {
+    chrome.storage.local.get("uddoktabd_offline_logs").then(storage => {
+      const logs = storage.uddoktabd_offline_logs || [];
+      logs.push(message.log);
+      chrome.storage.local.set({ uddoktabd_offline_logs: logs });
+    });
+  }
+});
+
+// Clear all tool cookies on install, reload or update to ensure a clean, secure slate
+chrome.runtime.onInstalled.addListener(async (details) => {
+  console.log(`[UddoktaBD Security] Extension lifecycle event: ${details.reason}. Purging tool cookies.`);
+  await purgeAllToolData();
+});
+
+// Clear tool cookies on browser restart if user is not authenticated
+chrome.runtime.onStartup.addListener(async () => {
+  console.log("[UddoktaBD Security] Browser started. Purging tool cookies for safety.");
+  await purgeAllToolData();
+});
+
+setupSecurity();
+
+

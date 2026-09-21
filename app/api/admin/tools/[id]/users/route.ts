@@ -48,7 +48,10 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     .sort({ endDate: 1 })
     .lean();
 
-    return NextResponse.json({ tool, subscriptions });
+    // Filter out subscriptions where the user no longer exists (e.g. deleted user)
+    const validSubscriptions = subscriptions.filter((sub: any) => sub.user != null);
+
+    return NextResponse.json({ tool, subscriptions: validSubscriptions });
   } catch (error: any) {
     console.error("Fetch tool users error:", error);
     return NextResponse.json({ error: error.message || "Failed to fetch users" }, { status: 500 });

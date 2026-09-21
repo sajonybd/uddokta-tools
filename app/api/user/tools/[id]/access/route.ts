@@ -5,6 +5,7 @@ import dbConnect from "@/lib/mongodb";
 import Tool from "@/models/Tool";
 import Package from "@/models/Package";
 import Subscription from "@/models/Subscription";
+import User from "@/models/User";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,12 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
   const user = session.user as any;
 
   await dbConnect();
+
+  const dbUser = await User.findById(user.id || user._id);
+  if (dbUser?.isLocked && dbUser.lockedUntil && dbUser.lockedUntil > new Date() && dbUser.role !== 'admin') {
+    return NextResponse.json({ error: "Your account is temporarily locked due to a security violation." }, { status: 403 });
+  }
+
 
   const tool = await Tool.findById(toolId);
   if (!tool) {

@@ -5,8 +5,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { MonitorSmartphone, Trash2, Loader2 } from "lucide-react";
+import { ShieldAlert, MonitorSmartphone, Trash2, Loader2, AlertTriangle, CheckCircle, ShieldX } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
 
 interface ManageDevicesModalProps {
   userId: string;
@@ -14,40 +15,32 @@ interface ManageDevicesModalProps {
   onUpdate: () => void;
 }
 
-interface Session {
-  _id: string;
-  sessionId: string;
-  ip: string;
-  userAgent: string;
-  createdAt: string;
-}
-
 export function ManageDevicesModal({ userId, initialMaxDevices, onUpdate }: ManageDevicesModalProps) {
   const [open, setOpen] = useState(false);
   const [maxDevices, setMaxDevices] = useState(initialMaxDevices || 1);
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (open) {
       setMaxDevices(initialMaxDevices || 1);
-      fetchSessions();
+      fetchSecurityData();
     }
   }, [open, initialMaxDevices]);
 
-  const fetchSessions = async () => {
-    setLoadingSessions(true);
+  const fetchSecurityData = async () => {
+    setLoading(true);
     try {
-      const res = await fetch(`/api/admin/users/${userId}/sessions`);
+      const res = await fetch(`/api/admin/users/${userId}/security`);
       if (res.ok) {
-        const data = await res.json();
-        setSessions(data);
+        const json = await res.json();
+        setData(json);
       }
     } catch (err) {
       console.error(err);
     } finally {
-      setLoadingSessions(false);
+      setLoading(false);
     }
   };
 
@@ -60,101 +53,146 @@ export function ManageDevicesModal({ userId, initialMaxDevices, onUpdate }: Mana
         body: JSON.stringify({ maxDevices }),
       });
       if (res.ok) {
-        toast.success("Device limit updated successfully");
+        toast.success("Device limit updated");
         onUpdate();
-      } else {
-        throw new Error("Failed to update");
       }
     } catch (err) {
-      toast.error("Failed to update device limit");
+      toast.error("Failed to update limit");
     } finally {
       setSaving(false);
     }
   };
 
-  const handleForceLogout = async (sessionId?: string) => {
+  const handleAction = async (action: "RESET_UNLOCK" | "FORCE_PURGE") => {
+    if (!confirm(`Are you sure you want to perform action: ${action}?`)) return;
     try {
-      const res = await fetch(`/api/admin/users/${userId}/sessions`, {
-        method: "DELETE",
+      const res = await fetch(`/api/admin/users/${userId}/security`, {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ action }),
       });
       if (res.ok) {
-        toast.success(sessionId ? "Session terminated" : "All sessions terminated");
-        fetchSessions();
+        toast.success("Action executed successfully");
+        fetchSecurityData();
+        onUpdate();
       } else {
-        throw new Error("Failed to terminate session");
+        toast.error("Failed to execute action");
       }
-    } catch (err) {
-      toast.error("Failed to terminate session");
+    } catch (e) {
+      toast.error("Error executing action");
     }
+  };
+
+  const renderBadge = (badgeStr: string) => {
+    if (badgeStr === "GREEN") return <Badge className="bg-green-500 hover:bg-green-600"><CheckCircle className="h-3 w-3 mr-1"/> Normal Activity</Badge>;
+    if (badgeStr === "YELLOW") return <Badge className="bg-yellow-500 hover:bg-yellow-600"><AlertTriangle className="h-3 w-3 mr-1"/> Suspicious</Badge>;
+    if (badgeStr === "RED") return <Badge className="bg-red-500 hover:bg-red-600"><ShieldX className="h-3 w-3 mr-1"/> High Risk / Locked</Badge>;
+    return null;
   };
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="gap-2">
-          <MonitorSmartphone className="h-4 w-4" />
-          Devices
+          <ShieldAlert className="h-4 w-4" />
+          Security
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-[600px]">
+      <DialogContent className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Manage Device Access</DialogTitle>
+          <DialogTitle className="flex items-center gap-3">
+            Security & Device Control
+            {data && renderBadge(data.aiBadge)}
+          </DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-6">
-          <div className="flex items-end gap-4">
-            <div className="space-y-2 flex-1">
-              <Label htmlFor="maxDevices">Max Allowed Devices</Label>
-              <Input 
-                id="maxDevices" 
-                type="number" 
-                min="1" 
-                value={maxDevices} 
-                onChange={(e) => setMaxDevices(parseInt(e.target.value) || 1)} 
-              />
-            </div>
-            <Button onClick={handleSaveMaxDevices} disabled={saving || maxDevices === initialMaxDevices}>
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save"}
-            </Button>
+        {loading || !data ? (
+          <div className="py-8 text-center text-muted-foreground flex items-center justify-center gap-2">
+            <Loader2 className="h-4 w-4 animate-spin" /> Fetching security intel...
           </div>
+        ) : (
+          <div className="space-y-6 mt-4">
+            
+            {/* Status & Alerts Panel */}
+            {data.user.isLocked && data.user.lockedUntil && (
+              <div className={`p-3 rounded-md border text-sm ${new Date(data.user.lockedUntil) > new Date() ? 'bg-red-50 text-red-700 border-red-200' : 'bg-gray-50 text-gray-700 border-gray-200'}`}>
+                <strong>
+                  {new Date(data.user.lockedUntil) > new Date() ? 'Account is CURRENTLY LOCKED!' : 'Account lock has EXPIRED'}
+                </strong><br/>
+                Reason: {data.user.lockReason}<br/>
+                {new Date(data.user.lockedUntil) > new Date() 
+                  ? `Locked Until: ${new Date(data.user.lockedUntil).toLocaleString()}`
+                  : `Expired At: ${new Date(data.user.lockedUntil).toLocaleString()}`}
+              </div>
+            )}
+            {data.user.forcePurgePending && (
+              <div className="p-3 bg-yellow-50 text-yellow-700 rounded-md border border-yellow-200 text-sm">
+                <strong>Force Purge Pending:</strong> The extension will wipe all cookies on its next 2-minute heartbeat.
+              </div>
+            )}
 
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h4 className="font-medium text-sm">Active Sessions ({sessions.length})</h4>
-              {sessions.length > 0 && (
-                <Button variant="destructive" size="sm" onClick={() => handleForceLogout()}>
-                  Logout All
-                </Button>
-              )}
+            {/* Super Controls */}
+            <div className="grid grid-cols-2 gap-4">
+               <div className="border p-4 rounded-md space-y-3">
+                 <h4 className="font-semibold text-sm">Custom Device Limit</h4>
+                 <div className="flex items-center gap-2">
+                    <Input type="number" min="1" value={maxDevices} onChange={(e) => setMaxDevices(parseInt(e.target.value) || 1)} className="w-24" />
+                    <Button onClick={handleSaveMaxDevices} disabled={saving} size="sm">Save</Button>
+                 </div>
+               </div>
+               <div className="border p-4 rounded-md space-y-3">
+                 <h4 className="font-semibold text-sm">Admin Super Controls</h4>
+                 <div className="flex gap-2">
+                    <Button variant="outline" size="sm" onClick={() => handleAction("RESET_UNLOCK")}>Unlock & Reset</Button>
+                    <Button variant="destructive" size="sm" onClick={() => handleAction("FORCE_PURGE")}>Force Purge</Button>
+                 </div>
+               </div>
             </div>
 
-            <div className="border rounded-md divide-y max-h-[300px] overflow-y-auto">
-              {loadingSessions ? (
-                <div className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">
-                   <Loader2 className="h-4 w-4 animate-spin" /> Loading sessions...
-                </div>
-              ) : sessions.length === 0 ? (
-                <div className="p-4 text-center text-sm text-muted-foreground">
-                  No active sessions found.
-                </div>
-              ) : (
-                sessions.map(session => (
-                  <div key={session._id} className="p-3 flex items-center justify-between gap-4">
-                    <div className="overflow-hidden flex-1">
-                      <p className="text-sm font-medium truncate">{session.userAgent || "Unknown Device"}</p>
-                      <p className="text-xs text-muted-foreground">IP: {session.ip || "Unknown"} • Started: {new Date(session.createdAt).toLocaleString()}</p>
+            {/* Extension Ledger */}
+            <div>
+              <h4 className="font-semibold text-sm mb-3">Extension Ledger (Devices)</h4>
+              <div className="border rounded-md divide-y max-h-[200px] overflow-y-auto">
+                {data.devices.length === 0 ? (
+                  <div className="p-3 text-sm text-muted-foreground text-center">No extensions installed yet.</div>
+                ) : (
+                  data.devices.map((d: any) => (
+                    <div key={d._id} className="p-3 flex justify-between items-center text-sm">
+                       <div>
+                         <p className="font-medium">Device: {d.deviceId.substring(0,8)}... (v{d.extensionVersion})</p>
+                         <p className="text-muted-foreground text-xs">Last Seen: {new Date(d.lastSeenAt).toLocaleString()}</p>
+                       </div>
+                       <Badge variant={d.status === "ACTIVE" ? "default" : "secondary"}>{d.status}</Badge>
                     </div>
-                    <Button variant="ghost" size="icon" onClick={() => handleForceLogout(session.sessionId)} className="text-destructive hover:bg-destructive/10 hover:text-destructive shrink-0">
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
             </div>
+
+            {/* Security Logs */}
+            <div>
+              <h4 className="font-semibold text-sm mb-3">Recent Security Logs</h4>
+              <div className="border rounded-md divide-y max-h-[200px] overflow-y-auto">
+                {data.logs.length === 0 ? (
+                  <div className="p-3 text-sm text-muted-foreground text-center">No recent security events.</div>
+                ) : (
+                  data.logs.map((log: any) => (
+                    <div key={log._id} className="p-3 flex flex-col text-sm">
+                       <div className="flex justify-between">
+                         <span className="font-medium text-destructive">{log.eventType}</span>
+                         <span className="text-xs text-muted-foreground">{new Date(log.createdAt).toLocaleString()}</span>
+                       </div>
+                       <p className="text-xs text-muted-foreground mt-1">IP: {log.ip} • Device: {log.deviceId?.substring(0,8) || 'N/A'}</p>
+                       {log.details?.message && <p className="text-xs mt-1 bg-muted p-1 rounded">{log.details.message}</p>}
+                       {log.details?.extensionName && <p className="text-xs mt-1 bg-muted p-1 rounded">Ext: {log.details.extensionName}</p>}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
           </div>
-        </div>
+        )}
       </DialogContent>
     </Dialog>
   );

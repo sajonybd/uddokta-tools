@@ -9,6 +9,7 @@ import DeviceSession from "@/models/DeviceSession";
 import AuthLog from "@/models/AuthLog";
 import { v4 as uuidv4 } from "uuid";
 import { headers } from "next/headers";
+
 export const authOptions: AuthOptions = {
   providers: [
     GoogleProvider({
@@ -57,7 +58,11 @@ export const authOptions: AuthOptions = {
             }
 
             if (user.status === 'blocked') {
-              throw new Error("Your account has been blocked.");
+              user.error = "AccountLocked";
+              user.lockReason = "Account has been blocked by admin";
+            } else if (user.isLocked && user.lockedUntil && user.lockedUntil > new Date() && user.role !== 'admin') {
+              user.error = "AccountLocked";
+              user.lockedUntil = user.lockedUntil;
             }
 
             // Device limits will be handled in the JWT callback
@@ -95,7 +100,11 @@ export const authOptions: AuthOptions = {
           }
 
           if (user.status === 'blocked') {
-            throw new Error("Your account has been blocked.");
+             user.error = "AccountLocked";
+             user.lockReason = "Account has been blocked by admin";
+          } else if (user.isLocked && user.lockedUntil && user.lockedUntil > new Date() && user.role !== 'admin') {
+             user.error = "AccountLocked";
+             user.lockedUntil = user.lockedUntil;
           }
 
           console.log("Authorize Impersonation Success. User Role from DB:", user.role);
@@ -131,7 +140,11 @@ export const authOptions: AuthOptions = {
         }
 
         if (user.status === 'blocked') {
-           throw new Error("Your account has been blocked.");
+           user.error = "AccountLocked";
+           user.lockReason = "Account has been blocked by admin";
+        } else if (user.isLocked && user.lockedUntil && user.lockedUntil > new Date() && user.role !== 'admin') {
+           user.error = "AccountLocked";
+           user.lockedUntil = user.lockedUntil;
         }
 
         // Device limits will be handled in the JWT callback
@@ -147,7 +160,15 @@ export const authOptions: AuthOptions = {
         console.log("Authorize Login Success. User Role from DB:", user.role);
         // Note: if user.phoneVerified is false, we still return the user, 
         // but middleware will catch it.
-        return user;
+        return {
+          id: user._id.toString(),
+          email: user.email,
+          phone: user.phone,
+          phoneVerified: user.phoneVerified,
+          name: user.name,
+          role: user.role,
+          customId: user.customId,
+        } as any;
       },
     }),
   ],
@@ -214,10 +235,22 @@ export const authOptions: AuthOptions = {
             (session.user as any).phoneVerified = token.phoneVerified;
             (session.user as any).deviceLimitWarning = token.deviceLimitWarning;
         }
+        if (token.error) {
+            (session as any).error = token.error;
+            (session as any).lockReason = token.lockReason;
+            (session as any).lockedUntil = token.lockedUntil;
+        }
         console.log("NextAuth Session Callback. User:", session.user);
         return session;
     },
     async jwt({ token, user, trigger, session }) {
+        if (user && (user as any).error) {
+            token.error = (user as any).error;
+            token.lockReason = (user as any).lockReason || "unusual activity";
+            token.lockedUntil = (user as any).lockedUntil;
+            return token;
+        }
+
         if (trigger === "update" && session?.role) {
              token.role = session.role;
         }
@@ -260,20 +293,6 @@ export const authOptions: AuthOptions = {
            await dbConnect();
            
            let deviceLimitWarning = false;
-           // We need to fetch the maxDevices from user in db
-           const dbUser = await User.findById(token.id);
-           if (dbUser) {
-               const maxDevices = dbUser.maxDevices || 1;
-               const activeSessionsCount = await DeviceSession.countDocuments({ userId: token.id, status: 'active' });
-               
-               if (dbUser.role !== 'admin' && activeSessionsCount >= maxDevices) {
-                   // Revoke all existing active sessions
-                   await DeviceSession.updateMany({ userId: token.id, status: 'active' }, { $set: { status: 'revoked' } });
-                   deviceLimitWarning = true;
-               }
-           }
-
-           const sessionId = uuidv4();
            let ip = "Unknown IP";
            let userAgent = "Unknown Device";
            try {
@@ -281,6 +300,62 @@ export const authOptions: AuthOptions = {
                ip = headersList.get("x-forwarded-for") || "Unknown IP";
                userAgent = headersList.get("user-agent") || "Unknown Device";
            } catch(e) {}
+
+           // We need to fetch the maxDevices from user in db
+            const dbUser = await User.findById(token.id);
+            if (dbUser) {
+                if (dbUser.isLocked) {
+                    if (dbUser.lockedUntil && dbUser.lockedUntil <= new Date()) {
+                        dbUser.isLocked = false;
+                        dbUser.lockReason = null;
+                        dbUser.lockedUntil = null;
+                        await dbUser.save();
+                    } else if (dbUser.role !== 'admin') {
+                        token.error = "AccountLocked";
+                        token.lockReason = dbUser.lockReason || "unusual activity";
+                        token.lockedUntil = dbUser.lockedUntil;
+                        return token;
+                    }
+                }
+
+                const maxDevices = dbUser.maxDevices || 1;
+
+                // Check active sessions from other devices/browsers
+                const activeSessionsCount = await DeviceSession.countDocuments({ 
+                    userId: token.id, 
+                    status: 'active',
+                    $or: [{ ip: { $ne: ip } }, { userAgent: { $ne: userAgent } }]
+                });
+                
+                if (activeSessionsCount > 0) {
+                    // Option 1: Takeover. Revoke all previous active sessions so old devices are logged out
+                    await DeviceSession.updateMany(
+                        { userId: token.id, status: 'active' },
+                        { $set: { status: 'revoked' } }
+                    );
+
+                    deviceLimitWarning = true;
+
+                    try {
+                      const SecurityLog = (await import("@/models/SecurityLog")).default;
+                      await SecurityLog.create({
+                        userId: dbUser._id,
+                        eventType: "DEVICE_LIMIT_TAKEOVER",
+                        severity: "LOW",
+                        details: { message: `New login from ${ip} (${userAgent}). Previous active session(s) revoked.` },
+                        ip
+                      });
+                    } catch(e) { console.error("Log error", e); }
+                } else {
+                    // Revoke previous sessions on the exact same device/browser to clean up stale records
+                    await DeviceSession.updateMany(
+                        { userId: token.id, status: 'active', ip, userAgent },
+                        { $set: { status: 'revoked' } }
+                    );
+                }
+            }
+
+           const sessionId = uuidv4();
 
            await DeviceSession.create({
                userId: token.id,
@@ -300,15 +375,28 @@ export const authOptions: AuthOptions = {
 
            token.sessionId = sessionId;
            token.deviceLimitWarning = deviceLimitWarning;
-        } else if (token.sessionId) {
+         } else if (token.sessionId) {
            // This runs on subsequent requests
            await dbConnect();
-           const validSession = await DeviceSession.findOne({ sessionId: token.sessionId, status: 'active' });
-           if (!validSession) {
-               throw new Error("SessionRevoked");
+           const dbUser = await User.findById(token.id);
+           if (dbUser?.isLocked) {
+               if (dbUser.lockedUntil && dbUser.lockedUntil <= new Date()) {
+                   dbUser.isLocked = false;
+                   dbUser.lockReason = null;
+                   dbUser.lockedUntil = null;
+                   await dbUser.save();
+               } else if (dbUser.role !== 'admin') {
+                   token.error = "AccountLocked";
+                   token.lockReason = dbUser.lockReason;
+                   token.lockedUntil = dbUser.lockedUntil;
+               }
            }
-           // Optionally update lastActive
-           // await DeviceSession.updateOne({ sessionId: token.sessionId }, { lastActive: new Date() });
+           if (!token.error) {
+               const validSession = await DeviceSession.findOne({ sessionId: token.sessionId, status: 'active' });
+               if (!validSession) {
+                   token.error = "SessionRevoked";
+               }
+           }
         }
 
         if (user && (user as any).originalAdminId) {
@@ -318,6 +406,19 @@ export const authOptions: AuthOptions = {
 
         console.log("NextAuth JWT Callback. Token isImpersonated:", token.isImpersonated, "originalAdminId:", token.originalAdminId);
         return token;
+    }
+  },
+  events: {
+    async signOut(message) {
+      if ('token' in message && message.token?.sessionId) {
+        await dbConnect();
+        const DeviceSession = (await import("@/models/DeviceSession")).default;
+        await DeviceSession.updateOne(
+          { sessionId: message.token.sessionId },
+          { $set: { status: 'revoked' } }
+        );
+        console.log(`Revoked session ${message.token.sessionId} on signout`);
+      }
     }
   },
   pages: {

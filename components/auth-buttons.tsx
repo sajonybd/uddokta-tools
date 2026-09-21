@@ -1,7 +1,8 @@
 "use client";
 
-import { signIn, signOut } from "next-auth/react";
+import { signIn } from "next-auth/react";
 import { Button } from "@/components/ui/button";
+import { handleSecureLogout } from "@/lib/client-utils";
 
 export function GoogleSignInButton() {
   return (
@@ -33,7 +34,7 @@ export function GoogleSignInButton() {
 export function SignOutButton() {
   return (
     <Button
-      onClick={() => signOut({ callbackUrl: "/login" })}
+      onClick={() => handleSecureLogout("/login")}
       variant="ghost"
     >
       Sign Out

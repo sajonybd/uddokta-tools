@@ -111,16 +111,17 @@ export function PhoneOTPLogin() {
       // Sign in with NextAuth using the Firebase ID token
       const signInResult = await signIn("credentials", {
         redirect: false,
+        callbackUrl: "/dashboard",
         firebaseIdToken: idToken,
       });
 
-      if (signInResult?.error) {
+      if (signInResult?.error && signInResult.error !== "session_required") {
         if (signInResult.error === "DeviceLimitExceeded") {
             setModalError("Security Warning: Device limit reached. You can only be logged into one device at a time. Continuing to attempt multi-device access may result in your account being blocked. Please logout from your other device.");
         } else {
             handleError(new Error(signInResult.error));
         }
-      } else {
+      } else if (signInResult?.ok) {
         router.push("/dashboard");
         router.refresh();
       }

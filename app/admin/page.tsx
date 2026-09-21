@@ -4,6 +4,8 @@ import dbConnect from "@/lib/mongodb";
 import User from "@/models/User";
 import Subscription from "@/models/Subscription";
 import DeviceSession from "@/models/DeviceSession";
+import SecurityLog from "@/models/SecurityLog";
+import AdminActivityLog from "@/models/AdminActivityLog";
 import {
   Table,
   TableBody,
@@ -31,7 +33,9 @@ export default async function AdminDashboard() {
     activeSessionsCount,
     recentLogins,
     suspiciousSessions,
-    recentlyExpiredSubs
+    recentlyExpiredSubs,
+    securityLogsRaw,
+    adminLogsRaw
   ] = await Promise.all([
     User.countDocuments(),
     Subscription.countDocuments({ status: 'active' }),
@@ -93,8 +97,15 @@ export default async function AdminDashboard() {
     .sort({ endDate: -1 })
     .limit(10)
     .populate('user', 'name email customId phone')
-    .lean()
+    .lean(),
+    SecurityLog.find().sort({ createdAt: -1 }).limit(15).populate('userId', 'name email customId').lean(),
+    AdminActivityLog.find().sort({ createdAt: -1 }).limit(15).populate('adminId', 'name email customId').lean()
   ]);
+
+  const globalLogs = [
+    ...securityLogsRaw.map(log => ({ ...log, source: "SECURITY", date: new Date(log.createdAt as Date) })),
+    ...adminLogsRaw.map(log => ({ ...log, source: "ADMIN_ACTION", date: new Date(log.createdAt as Date) }))
+  ].sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, 15);
 
   // Map suspicious users
   const suspiciousUserIds = suspiciousSessions.map(s => s.userId);
@@ -283,6 +294,71 @@ export default async function AdminDashboard() {
                         <Badge variant="destructive">
                           Expired
                         </Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="w-full border-blue-200 dark:border-blue-900/50">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+            <Activity className="h-5 w-5" />
+            Global Security & Admin Activity Feed
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Time</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead>User / Admin</TableHead>
+                  <TableHead>Event</TableHead>
+                  <TableHead>Details</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {globalLogs.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center text-muted-foreground h-24">
+                      No recent activity.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  globalLogs.map((log: any, idx) => (
+                    <TableRow key={idx}>
+                      <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
+                        {log.date.toLocaleString()}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={log.source === "SECURITY" ? (log.severity === 'CRITICAL' || log.severity === 'HIGH' ? 'destructive' : 'secondary') : 'default'}>
+                          {log.source === "SECURITY" ? log.severity : "ADMIN"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        {log.source === "SECURITY" ? (
+                          <>
+                            <div className="font-medium text-sm">{log.userId?.name || 'Unknown'}</div>
+                            <div className="text-xs text-muted-foreground">ID: {log.userId?.customId || '-'}</div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="font-medium text-sm text-blue-600 dark:text-blue-400">{log.adminId?.name || 'Unknown Admin'}</div>
+                            <div className="text-xs text-muted-foreground">ID: {log.adminId?.customId || '-'}</div>
+                          </>
+                        )}
+                      </TableCell>
+                      <TableCell className="font-medium text-sm">
+                         {log.source === "SECURITY" ? log.eventType : log.action}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-xs truncate">
+                         {JSON.stringify(log.details)}
                       </TableCell>
                     </TableRow>
                   ))

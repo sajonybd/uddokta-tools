@@ -26,6 +26,8 @@ interface User {
     status: string;
     createdAt: string;
     maxDevices: number;
+    isLocked?: boolean;
+    lockedUntil?: string;
 }
 
 export default function AdminUsersPage() {
@@ -68,6 +70,21 @@ export default function AdminUsersPage() {
           }
       } catch (error) {
           console.error("Failed to update status", error);
+      }
+  }
+
+  const handleRoleChange = async (userId: string, newRole: string) => {
+      try {
+          const res = await fetch(`/api/admin/users/${userId}/role`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ role: newRole })
+          });
+          if (res.ok) {
+              fetchUsers(); // Refresh list
+          }
+      } catch (error) {
+          console.error("Failed to update role", error);
       }
   }
 
@@ -126,9 +143,16 @@ export default function AdminUsersPage() {
                       </Badge>
                   </TableCell>
                   <TableCell>
-                       <Badge variant={user.status === 'blocked' ? 'destructive' : 'outline'}>
-                          {user.status || 'active'}
-                      </Badge>
+                    <div className="flex flex-col gap-1 items-start">
+                        {user.status === 'active' ? (
+                            <Badge variant="default">Active</Badge>
+                        ) : (
+                            <Badge variant="destructive">Blocked</Badge>
+                        )}
+                        {user.isLocked && user.lockedUntil && new Date(user.lockedUntil) > new Date() && (
+                            <Badge className="bg-orange-500 hover:bg-orange-600 text-xs">Locked</Badge>
+                        )}
+                    </div>
                   </TableCell>
                   <TableCell>
                        {user.status === 'blocked' ? (
@@ -140,6 +164,17 @@ export default function AdminUsersPage() {
                                Block
                            </Button>
                        )}
+                       <div className="inline-block ml-2">
+                           {user.role === 'admin' ? (
+                               <Button variant="secondary" size="sm" onClick={() => handleRoleChange(user._id, 'user')}>
+                                   Demote Admin
+                               </Button>
+                           ) : (
+                               <Button variant="default" size="sm" onClick={() => handleRoleChange(user._id, 'admin')}>
+                                   Make Admin
+                               </Button>
+                           )}
+                       </div>
                        <div className="inline-block ml-2">
                           <ManageDevicesModal 
                              userId={user._id.toString()} 

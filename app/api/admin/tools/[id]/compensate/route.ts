@@ -67,6 +67,9 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
     const results = [];
 
     for (const sub of affectedSubscriptions) {
+      // Skip deleted users
+      if (sub.user == null) continue;
+
       const sStart = new Date(sub.startDate);
       const sEnd = new Date(sub.endDate);
 

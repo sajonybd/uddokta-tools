@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 
@@ -16,8 +16,14 @@ type AccessResponse = {
   loginData: any;
 };
 
-// Official Chrome Web Store Extension ID
+// Official Chrome Web Store & local extracted backup extension IDs
+const KNOWN_EXTENSION_IDS = [
+  "naolbfdgjgfehcjeojagkoipnbokgjni", // Official Chrome Web Store ID
+  "bmlbeboaildoiibdnkcighnpfkoobpph", // Current active unpacked development ID
+  "ijdlbkhdajhkdlpjhjhddmnknjmnmlnp", // Backup unpacked extension ID
+];
 const OFFICIAL_EXTENSION_ID = "naolbfdgjgfehcjeojagkoipnbokgjni";
+
 
 declare global {
   interface Window {
@@ -35,8 +41,18 @@ declare global {
   }
 }
 
+import { useSession } from "next-auth/react";
+
 export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccessLauncherProps) {
   const [loading, setLoading] = useState(false);
+  const { data: session } = useSession();
+
+  // Send the userId to the extension so it can bind the device ledger and security logs
+  useEffect(() => {
+    if (session?.user?.id) {
+      window.postMessage({ type: "UDDOKTABD_REGISTER_USER", userId: session.user.id }, "*");
+    }
+  }, [session?.user?.id]);
 
   const EXTENSION_READY_TIMEOUT_MS = 2500;
   const EXTENSION_RESULT_TIMEOUT_MS = 30000;
@@ -99,8 +115,8 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
           window.chrome.runtime.sendMessage(
             OFFICIAL_EXTENSION_ID,
             { type: "PING" },
-            (response) => {
-              if (window.chrome.runtime.lastError) {
+            (response: any) => {
+              if (window.chrome?.runtime?.lastError) {
                 // Fallback to postMessage check since the user's extension might not be updated to the new store version yet
                 waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then(resolve);
               } else if (response && response.type === "PONG") {

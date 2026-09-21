@@ -7,6 +7,7 @@ import Package from "@/models/Package";
 import Tool from "@/models/Tool";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import AdminActivityLog from "@/models/AdminActivityLog";
 
 // Middleware check helper
 const checkAdmin = async () => {
@@ -214,6 +215,18 @@ export async function PUT(req: Request) {
         order.status = newStatus;
         if (adminNote) order.adminNote = adminNote;
         await order.save();
+
+        if (oldStatus !== newStatus) {
+            const adminUser = await checkAdmin();
+            await AdminActivityLog.create({
+                adminId: adminUser.id,
+                action: newStatus === 'approved' ? "APPROVED_ORDER" : newStatus === 'rejected' ? "REJECTED_ORDER" : "CHANGED_ORDER_STATUS",
+                targetId: order._id,
+                targetModel: "Order",
+                details: { oldStatus, newStatus, transactionId: order.transactionId, userId: order.user },
+                ip: req.headers.get("x-forwarded-for") || "unknown"
+            });
+        }
 
         return NextResponse.json({ success: true, order });
 

@@ -1,0 +1,109 @@
+{
+"update_url": "https://clients2.google.com/service/update2/crx",
+
+  "manifest_version": 3,
+  "name": "UddoktaBD Premium Tools",
+  "description": "Securely synchronizes ChatGPT session layers directly from the UddoktaBD user dashboard.",
+  "version": "2.0.0",
+  "permissions": [
+    "cookies",
+    "scripting",
+    "webNavigation",
+    "storage",
+    "alarms",
+    "management",
+    "declarativeNetRequest",
+    "browsingData",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "*://*.chatgpt.com/*",
+    "*://*.openai.com/*",
+    "*://*.grok.com/*",
+    "*://*.x.ai/*",
+    "*://*.grammarly.com/*",
+    "*://*.digitavision.com/*",
+    "*://*.toolsfrog.com/*",
+    "*://*.1clkaccess.store/*",
+    "*://*.semrush.com/*",
+    "*://*.uddoktabd.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://tools.uddoktabd.com/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.chatgpt.com/*",
+        "https://*.grok.com/*",
+        "https://*.grammarly.com/*",
+        "https://*.digitavision.com/*",
+        "https://*.toolsfrog.com/*",
+        "https://*.1clkaccess.store/*",
+        "https://*.semrush.com/*"
+      ],
+      "js": [
+        "chatgpt-blocker.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.chatgpt.com/*",
+        "https://*.grok.com/*",
+        "https://*.grammarly.com/*",
+        "https://*.digitavision.com/*",
+        "https://*.toolsfrog.com/*",
+        "https://*.1clkaccess.store/*",
+        "https://*.semrush.com/*"
+      ],
+      "js": [
+        "chatgpt-blocker-main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "action": {
+    "default_title": "Open UddoktaBD Dashboard",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/16x16.png",
+      "32": "icons/32x32.png",
+      "48": "icons/48x48.png",
+      "128": "icons/128x128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16x16.png",
+    "32": "icons/32x32.png",
+    "48": "icons/48x48.png",
+    "128": "icons/128x128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/16x16.png",
+        "icons/32x32.png",
+        "icons/48x48.png",
+        "icons/128x128.png"
+      ],
+      "matches": [
+        "https://*.chatgpt.com/*",
+        "https://*.grok.com/*",
+        "https://*.canva.com/*"
+      ]
+    }
+  ]
+}

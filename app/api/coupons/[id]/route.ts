@@ -14,7 +14,7 @@ const checkAdmin = async () => {
 
 export async function PATCH(
   req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> | { id: string } }
 ) {
   const { id } = await params;
   await dbConnect();
@@ -36,7 +36,7 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> | { id: string } }
 ) {
   const { id } = await params;
   await dbConnect();

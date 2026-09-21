@@ -58,6 +58,11 @@ const UserSchema = new mongoose.Schema({
     type: Number,
     default: 1,
   },
+  isLocked: { type: Boolean, default: false },
+  lockedUntil: { type: Date, default: null },
+  lockReason: { type: String, default: null },
+  forcePurgePending: { type: Boolean, default: false },
+  lastActiveDeviceId: { type: String, default: null },
 });
 
 export default mongoose.models.User || mongoose.model('User', UserSchema);

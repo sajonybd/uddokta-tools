@@ -71,6 +71,11 @@ function LoginFormContent() {
       } else if (err === "DeviceLimitExceeded") {
         setModalError("Security Warning: Device limit reached. You can only be logged into one device at a time.");
       }
+
+      // Clean query parameters from URL so NextAuth doesn't capture error params as callbackUrl
+      if (err) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
     }
   }, []);
 
@@ -81,17 +86,18 @@ function LoginFormContent() {
     try {
       const result = await signIn("credentials", {
         redirect: false,
+        callbackUrl: "/dashboard",
         email: values.email,
         password: values.password,
       });
 
-      if (result?.error) {
+      if (result?.error && result.error !== "session_required") {
         if (result.error === "DeviceLimitExceeded") {
             setModalError("Security Warning: Device limit reached. You can only be logged into one device at a time. Continuing to attempt multi-device access may result in your account being blocked. Please logout from your other device.");
         } else {
             setError(result.error);
         }
-      } else {
+      } else if (result?.ok) {
         router.push("/dashboard");
         router.refresh();
       }
