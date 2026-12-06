@@ -6,6 +6,15 @@ function getOrigin(url) {
   }
 }
 
+function urlMatchesDomain(rawUrl, domains) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return domains.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
 function getHostCandidates(hostname) {
   const parts = hostname.split(".");
   const baseDomain = parts.length >= 2 ? parts.slice(-2).join(".") : hostname;
@@ -317,10 +326,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       if (payload.extensionConfig) {
         await applyAndSaveExtensionConfig(payload.extensionConfig);
+        await chrome.storage.local.set({
+          uddoktabd_last_sync: Date.now(),
+          uddoktabd_sync_status: "synced",
+        });
       }
 
       // If launching ChatGPT and user already has an assigned project, open it directly
-      const isChatGptLaunch = targetUrl.includes("chatgpt.com");
+      const isChatGptLaunch = urlMatchesDomain(targetUrl, ["chatgpt.com"]);
       const activeConfig = payload.extensionConfig || (await getStoredExtensionConfig());
       if (
         isChatGptLaunch &&
@@ -382,20 +395,20 @@ chrome.webNavigation.onBeforeNavigate.addListener(
   async (details) => {
     if (!details.url) return;
 
-    if (details.url.includes("chatgpt.com") && details.url.includes("logout")) {
+    if (urlMatchesDomain(details.url, ["chatgpt.com"]) && details.url.includes("logout")) {
       chrome.tabs.update(details.tabId, { url: "https://chatgpt.com/" });
       return;
-    } else if (details.url.includes("grok.com") && details.url.includes("logout")) {
+    } else if (urlMatchesDomain(details.url, ["grok.com"]) && details.url.includes("logout")) {
       chrome.tabs.update(details.tabId, { url: "https://grok.com/" });
       return;
-    } else if (details.url.includes("canva.com") && details.url.includes("logout")) {
+    } else if (urlMatchesDomain(details.url, ["canva.com"]) && details.url.includes("logout")) {
       chrome.tabs.update(details.tabId, { url: "https://www.canva.com/" });
       return;
     }
 
     if (details.frameId === 0) {
       const protectedHosts = ["chatgpt.com", "openai.com", "canva.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "toolsfrog.com", "1clkaccess.store", "digitavision.com"];
-      const isProtected = protectedHosts.some(h => details.url.includes(h));
+      const isProtected = urlMatchesDomain(details.url, protectedHosts);
       if (isProtected) {
         const hostile = await scanForHostileExtensions();
         if (hostile) {
@@ -617,6 +630,9 @@ async function applyAndSaveExtensionConfig(incomingConfig) {
   if (merged.proxy) {
     await applyProxySettings(merged.proxy);
   }
+  console.log(
+    `[UddoktaBD] Config applied (Proxy: ${merged.proxy?.enabled ? `${merged.proxy.scheme}://${merged.proxy.host}:${merged.proxy.port}` : "off"}, UA: ${merged.userAgent})`
+  );
   return merged;
 }
 
@@ -864,8 +880,8 @@ async function reloadAllToolTabs() {
     if (chrome.tabs && chrome.tabs.query) {
       const tabs = await chrome.tabs.query({});
       for (const tab of tabs) {
-        const tabUrl = (tab.url || tab.pendingUrl || "").toLowerCase();
-        if (TOOL_DOMAINS.some(d => tabUrl.includes(d))) {
+        const tabUrl = tab.url || tab.pendingUrl || "";
+        if (urlMatchesDomain(tabUrl, TOOL_DOMAINS)) {
           console.log(`[UddoktaBD Security] Reloading tool tab ${tab.id} (${tabUrl}) to show logged-out state`);
           try {
             await chrome.tabs.reload(tab.id);
@@ -927,23 +943,31 @@ async function performSync() {
        const data = await res.json();
        if (data.action === "PURGE") {
          await purgeAllToolData();
-         await chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+         await chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config", "uddoktabd_last_sync"]);
+         await chrome.storage.local.set({ uddoktabd_sync_status: data.reason || "purged" });
          
          await fetch(`${BACKEND_URL}/api/extension/sync`, {
            method: "POST",
            headers: { "Content-Type": "application/json" },
-           body: JSON.stringify({ uid: currentUserId, deviceId: currentDeviceId, action: "ACK_PURGE" })
+           body: JSON.stringify({ uid: currentUserId, deviceId: currentDeviceId, version: chrome.runtime.getManifest().version, action: "ACK_PURGE" })
          });
        } else if (data.extensionConfig) {
          await applyAndSaveExtensionConfig(data.extensionConfig);
+         await chrome.storage.local.set({
+           uddoktabd_last_sync: Date.now(),
+           uddoktabd_sync_status: "synced",
+         });
        }
        
        if (logs.length > 0) {
          await chrome.storage.local.remove(["uddoktabd_offline_logs"]);
        }
+    } else {
+      await chrome.storage.local.set({ uddoktabd_sync_status: `http_${res.status}` });
     }
   } catch(e) {
     console.error("Sync failed", e);
+    await chrome.storage.local.set({ uddoktabd_sync_status: "error" });
   }
 }
 
@@ -975,6 +999,87 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "UDDOKTABD_HEARTBEAT") {
     sendResponse({ ok: true, active: true });
+    return true;
+  } else if (message.type === "GET_EXTENSION_STATUS") {
+    (async () => {
+      try {
+        const storage = await chrome.storage.local.get([
+          "uddoktabd_user_id",
+          "uddoktabd_extension_config",
+          "uddoktabd_last_sync",
+          "uddoktabd_sync_status",
+        ]);
+        const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+        let proxyControlled = false;
+        let proxyMode = "system";
+        if (chrome.proxy?.settings?.get) {
+          const proxyState = await chrome.proxy.settings.get({});
+          proxyControlled = proxyState?.levelOfControl === "controlled_by_this_extension";
+          proxyMode = proxyState?.value?.mode || "system";
+        }
+        sendResponse({
+          ok: true,
+          synced: Boolean(storage.uddoktabd_user_id && storage.uddoktabd_last_sync),
+          userId: storage.uddoktabd_user_id || null,
+          lastSyncAt: storage.uddoktabd_last_sync || null,
+          syncStatus: storage.uddoktabd_sync_status || "not_synced",
+          userAgent: config?.userAgent || DEFAULT_USER_AGENT,
+          proxyEnabled: Boolean(config?.proxy?.enabled),
+          proxyControlled,
+          proxyMode,
+          projectName: config?.chatgptProject?.projectName || null,
+          hasProject: Boolean(config?.chatgptProject?.projectId),
+        });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Status check failed" });
+      }
+    })();
+    return true;
+  } else if (message.type === "SYNC_AND_TEST_PROXY") {
+    (async () => {
+      try {
+        await performSync();
+        const storage = await chrome.storage.local.get([
+          "uddoktabd_user_id",
+          "uddoktabd_extension_config",
+          "uddoktabd_last_sync",
+          "uddoktabd_sync_status",
+        ]);
+        const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+        let proxyControlled = false;
+        if (chrome.proxy?.settings?.get) {
+          const proxyState = await chrome.proxy.settings.get({});
+          proxyControlled = proxyState?.levelOfControl === "controlled_by_this_extension";
+        }
+        let chatgptIp = null;
+        let chatgptLoc = null;
+        let proxyTestError = null;
+        try {
+          const traceRes = await fetch("https://chatgpt.com/cdn-cgi/trace", { cache: "no-store" });
+          const traceText = await traceRes.text();
+          const ipM = traceText.match(/^ip=(.+)$/m);
+          const locM = traceText.match(/^loc=(.+)$/m);
+          chatgptIp = ipM ? ipM[1].trim() : null;
+          chatgptLoc = locM ? locM[1].trim() : null;
+        } catch (err) {
+          proxyTestError = err?.message || "ChatGPT trace request failed";
+        }
+        sendResponse({
+          ok: true,
+          synced: Boolean(storage.uddoktabd_user_id && storage.uddoktabd_last_sync),
+          syncStatus: storage.uddoktabd_sync_status || "not_synced",
+          lastSyncAt: storage.uddoktabd_last_sync || null,
+          userAgent: config?.userAgent || DEFAULT_USER_AGENT,
+          proxyEnabled: Boolean(config?.proxy?.enabled),
+          proxyControlled,
+          chatgptIp,
+          chatgptLoc,
+          proxyTestError,
+        });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Sync test failed" });
+      }
+    })();
     return true;
   } else if (message.type === "GET_CHATGPT_CONFIG") {
     (async () => {

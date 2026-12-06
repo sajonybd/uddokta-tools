@@ -40,6 +40,8 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resettingProjects, setResettingProjects] = useState(false);
+  const [testingProxy, setTestingProxy] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [settings, setSettings] = useState({
     siteName: "",
     siteTagline: "",
@@ -165,6 +167,39 @@ export default function SettingsPage() {
       toast({ title: "Failed to reset ChatGPT projects", variant: "destructive" });
     } finally {
       setResettingProjects(false);
+    }
+  };
+
+  const handleTestProxy = async () => {
+    setTestingProxy(true);
+    setProxyTestResult(null);
+    try {
+      const res = await fetch('/api/admin/proxy/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scheme: settings.chatgptProxyScheme,
+          host: settings.chatgptProxyHost,
+          port: settings.chatgptProxyPort,
+          username: settings.chatgptProxyUsername,
+          password: settings.chatgptProxyPassword,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const msg = `Proxy connected to chatgpt.com (IP: ${data.ip || "OK"}${data.loc ? `, Country: ${data.loc}` : ""})`;
+        setProxyTestResult({ ok: true, message: msg });
+        toast({ title: "Proxy Working", description: msg });
+      } else {
+        const msg = data.error || "Proxy connection failed";
+        setProxyTestResult({ ok: false, message: msg });
+        toast({ title: "Proxy Test Failed", description: msg, variant: "destructive" });
+      }
+    } catch {
+      setProxyTestResult({ ok: false, message: "Request failed while testing proxy" });
+      toast({ title: "Proxy Test Failed", variant: "destructive" });
+    } finally {
+      setTestingProxy(false);
     }
   };
 
@@ -418,6 +453,28 @@ export default function SettingsPage() {
                     onChange={handleChange}
                   />
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t">
+                <div className="text-xs">
+                  {proxyTestResult ? (
+                    <span className={proxyTestResult.ok ? "text-green-600 font-medium" : "text-destructive font-medium"}>
+                      {proxyTestResult.message}
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">Test tunnel connectivity &amp; credentials directly against chatgpt.com.</span>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={testingProxy || !settings.chatgptProxyHost || !settings.chatgptProxyPort}
+                  onClick={handleTestProxy}
+                >
+                  {testingProxy && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                  Test Proxy
+                </Button>
               </div>
             </CardContent>
           </Card>

@@ -16,6 +16,25 @@
       <p class="description">
         Securely synchronizes ChatGPT and other premium tool session layers directly from the UddoktaBD user dashboard.
       </p>
+
+      <div class="status-card" id="status-card">
+        <div class="status-row">
+          <span class="status-label">Sync</span>
+          <span class="status-badge neutral" id="sync-status">Checking...</span>
+        </div>
+        <div class="status-row">
+          <span class="status-label">ChatGPT Proxy</span>
+          <span class="status-badge neutral" id="proxy-status">Checking...</span>
+        </div>
+        <div class="status-row">
+          <span class="status-label">User-Agent</span>
+          <span class="status-value" id="ua-status">—</span>
+        </div>
+        <div class="proxy-test-result" id="proxy-test-result"></div>
+        <button id="test-sync-btn" class="secondary-btn">
+          Sync &amp; Test Proxy
+        </button>
+      </div>
       
       <div class="features">
         <div class="feature-item">
