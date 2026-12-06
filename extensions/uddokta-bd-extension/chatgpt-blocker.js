@@ -62,8 +62,6 @@
       a[href^="/sora"],
       #history,
       [data-testid="search-chats-button"],
-      [data-testid="create-new-project-button"],
-      [data-testid*="new-project"],
       [data-testid*="history-item"],
       nav [aria-label="Chat history"],
       ` : ""}
@@ -94,6 +92,13 @@
     if (allowedNorm) {
       projectStyleEl.textContent = `
         a[href^="/g/"]:not([href*="${allowedNorm}"]) {
+          display: none !important;
+          visibility: hidden !important;
+          pointer-events: none !important;
+        }
+        [data-testid="create-new-project-button"],
+        [data-testid*="new-project"],
+        [aria-label*="New project" i] {
           display: none !important;
           visibility: hidden !important;
           pointer-events: none !important;
@@ -260,12 +265,13 @@
     removeWorkspaceShield();
   });
 
-  window.addEventListener("UDDOKTABD_PROJECT_ERROR", () => {
+  window.addEventListener("UDDOKTABD_PROJECT_ERROR", (event) => {
+    const reason = event?.detail?.reason ? ` (${event.detail.reason})` : "";
     if (!shieldEl) showWorkspaceShield("Could not initialize your private workspace.");
     if (shieldEl) {
       shieldEl.innerHTML = `
         <div style="font-size:18px;font-weight:600;margin-bottom:8px;color:#f87171;">Workspace Setup Failed</div>
-        <div style="font-size:13px;color:#94a3b8;max-width:400px;margin-bottom:18px;">Unable to assign your isolated ChatGPT Project. Please reload or relaunch ChatGPT from your UddoktaBD dashboard.</div>
+        <div style="font-size:13px;color:#94a3b8;max-width:420px;margin-bottom:18px;">Unable to assign your isolated ChatGPT Project${reason}. Please reload or relaunch ChatGPT from your UddoktaBD dashboard.</div>
         <div style="display:flex;gap:10px;">
           <button id="ubd-retry-setup" style="padding:9px 18px;background:#7c3aed;color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:600;">Retry</button>
           <a href="https://tools.uddoktabd.com/dashboard" style="padding:9px 18px;background:#1e293b;color:#fff;border-radius:8px;text-decoration:none;font-weight:600;">Dashboard</a>

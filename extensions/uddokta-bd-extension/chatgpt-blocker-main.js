@@ -196,6 +196,32 @@
 
   // --- 2. Network Fetch & XHR Interception ---
   const originalFetch = window.fetch;
+  const capturedOaiHeaders = {};
+
+  function getCookieValue(name) {
+    try {
+      const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+      return m ? decodeURIComponent(m[1]) : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function captureHeadersFromRequest(req, init) {
+    try {
+      const source = init?.headers || (typeof req !== "string" ? req?.headers : null);
+      if (!source) return;
+      const readHeader = (k) => {
+        if (typeof source.get === "function") return source.get(k);
+        const foundKey = Object.keys(source).find((h) => h.toLowerCase() === k.toLowerCase());
+        return foundKey ? source[foundKey] : null;
+      };
+      for (const hName of ["authorization", "oai-device-id", "oai-language", "oai-client-version"]) {
+        const val = readHeader(hName);
+        if (val) capturedOaiHeaders[hName] = val;
+      }
+    } catch {}
+  }
 
   function scrubUserIdentity(url, data) {
     if (!data || typeof data !== "object") return data;
@@ -362,6 +388,10 @@
       const cleanInit = { ...init };
       delete cleanInit.__ubdInternal;
       return originalFetch.call(this, req, cleanInit);
+    }
+
+    if (isChatGptHost && url.includes("/backend-api/")) {
+      captureHeadersFromRequest(req, init);
     }
 
     // Prevent deleting projects
@@ -718,6 +748,16 @@
 
   async function findOrCreateProjectViaUI(targetName) {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const triggerClick = (el) => {
+      if (!el) return;
+      try {
+        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      } catch {}
+      el.click();
+    };
 
     const findExistingInDom = () => {
       const links = document.querySelectorAll('a[href*="/g/g-p-"]');
@@ -737,14 +777,14 @@
     };
 
     const domMatch = findExistingInDom();
-    if (domMatch) return domMatch;
+    if (domMatch) return { project: domMatch };
 
     const findNewProjectBtn = () => {
       const explicit = document.querySelector(
-        '[data-testid="create-new-project-button"], [data-testid*="new-project"]'
+        '[data-testid="create-new-project-button"], [data-testid*="new-project"], [aria-label*="New project" i], [title*="New project" i]'
       );
       if (explicit) return explicit;
-      const buttons = document.querySelectorAll("button, a, [role='button']");
+      const buttons = document.querySelectorAll("button, a, [role='button'], [tabindex='0']");
       for (const btn of buttons) {
         const txt = (btn.textContent || "").trim().toLowerCase();
         if (txt === "new project" || txt === "create project") return btn;
@@ -755,33 +795,44 @@
     let newProjBtn = findNewProjectBtn();
     for (let attempt = 0; attempt < 24 && !newProjBtn; attempt++) {
       const domExisting = findExistingInDom();
-      if (domExisting) return domExisting;
+      if (domExisting) return { project: domExisting };
 
+      // Try expanding sidebar if collapsed
       const toggleBtn = document.querySelector(
         '[data-testid="open-sidebar-button"], [aria-label*="Open sidebar" i], [aria-label*="Toggle sidebar" i]'
       );
       if (toggleBtn && attempt % 4 === 1) {
-        toggleBtn.click();
+        triggerClick(toggleBtn);
       }
+
+      // Try expanding collapsible "Projects" section if collapsed
+      if (attempt % 4 === 2) {
+        const projHeader = Array.from(document.querySelectorAll("nav button, nav [role='button'], aside button, aside [role='button']")).find(
+          (el) => (el.textContent || "").trim().toLowerCase() === "projects" && el.getAttribute("aria-expanded") === "false"
+        );
+        if (projHeader) triggerClick(projHeader);
+      }
+
       await sleep(500);
       newProjBtn = findNewProjectBtn();
     }
 
-    if (!newProjBtn) return null;
+    if (!newProjBtn) return { error: "ui_no_new_project_btn" };
 
-    newProjBtn.click();
-    await sleep(300);
+    triggerClick(newProjBtn);
+    await sleep(350);
 
     let input = null;
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 20; i++) {
       input = document.querySelector(
-        '[role="dialog"] input[type="text"], [role="dialog"] input:not([type="hidden"]), input[placeholder*="project" i]'
+        '[role="dialog"] input[type="text"], [role="dialog"] input:not([type="hidden"]), [data-state="open"] input[type="text"], input[placeholder*="project" i], input[placeholder*="name" i]'
       );
       if (input) break;
       await sleep(250);
     }
-    if (!input) return null;
+    if (!input) return { error: "ui_no_modal_input" };
 
+    input.focus();
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     if (nativeSetter) {
       nativeSetter.call(input, targetName);
@@ -790,36 +841,47 @@
     }
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    await sleep(200);
 
-    const dialog = input.closest('[role="dialog"]') || document;
-    const submitBtn = Array.from(dialog.querySelectorAll("button")).find((b) => {
-      const t = (b.textContent || "").trim().toLowerCase();
-      return !b.disabled && (b.type === "submit" || t.includes("create"));
-    });
-    if (!submitBtn) return null;
-    submitBtn.click();
+    const dialog = input.closest('[role="dialog"], [data-state="open"]') || document;
+    let submitBtn = null;
+    for (let i = 0; i < 12; i++) {
+      submitBtn = Array.from(dialog.querySelectorAll("button")).find((b) => {
+        const t = (b.textContent || "").trim().toLowerCase();
+        return !b.disabled && (b.type === "submit" || t.includes("create") || t === "save");
+      });
+      if (submitBtn) break;
+      await sleep(200);
+    }
+    if (!submitBtn) {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    } else {
+      triggerClick(submitBtn);
+    }
 
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 28; i++) {
       if (state.allowedProjectId) {
         return {
-          projectId: state.allowedProjectId,
-          projectUrl: state.allowedProjectUrl,
-          projectName: targetName,
+          project: {
+            projectId: state.allowedProjectId,
+            projectUrl: state.allowedProjectUrl,
+            projectName: targetName,
+          },
         };
       }
       if (window.location.pathname.includes("/g/g-p-")) {
         const pid = extractRawProjectId(window.location.pathname);
         return {
-          projectId: pid,
-          projectUrl: `https://chatgpt.com${window.location.pathname}`,
-          projectName: targetName,
+          project: {
+            projectId: pid,
+            projectUrl: `https://chatgpt.com${window.location.pathname}`,
+            projectName: targetName,
+          },
         };
       }
       await sleep(250);
     }
 
-    return null;
+    return { error: "ui_submit_timeout" };
   }
 
   async function ensureUserProject() {
@@ -833,6 +895,7 @@
     }
 
     state.setupRunning = true;
+    const errors = [];
     try {
       if (document.readyState === "loading") {
         await new Promise((r) => document.addEventListener("DOMContentLoaded", r, { once: true }));
@@ -877,11 +940,21 @@
       }
 
       const targetName = state.targetProjectName || "UBD-Workspace";
+      const deviceIdCookie = getCookieValue("oai-did");
       const headers = {
         "Content-Type": "application/json",
+        "OAI-Language": capturedOaiHeaders["oai-language"] || navigator.language || "en-US",
       };
       if (accessToken) {
         headers["Authorization"] = `Bearer ${accessToken}`;
+      } else if (capturedOaiHeaders["authorization"]) {
+        headers["Authorization"] = capturedOaiHeaders["authorization"];
+      }
+      if (capturedOaiHeaders["oai-device-id"] || deviceIdCookie) {
+        headers["OAI-Device-Id"] = capturedOaiHeaders["oai-device-id"] || deviceIdCookie;
+      }
+      if (capturedOaiHeaders["oai-client-version"]) {
+        headers["OAI-Client-Version"] = capturedOaiHeaders["oai-client-version"];
       }
 
       // 1. Check existing projects via sidebar API
@@ -905,53 +978,74 @@
           enforceCurrentLocation();
           return;
         }
+      } else {
+        errors.push(`sidebar_${sidebarRes?.status || "net"}`);
       }
 
       // 2. Try creating project directly via API
-      const createRes = await originalFetch
-        .call(window, "/backend-api/gizmos", {
-          method: "POST",
-          headers,
-          credentials: "include",
-          body: JSON.stringify({
+      const createAttempts = [
+        {
+          url: "/backend-api/gizmos",
+          body: {
             instructions: "",
-            display: {
-              name: targetName,
-              description: "",
-              prompt_starters: [],
-            },
+            display: { name: targetName, description: "", prompt_starters: [] },
             tools: [],
             files: [],
             gizmo_type: "snorlax",
-          }),
-          __ubdInternal: true,
-        })
-        .catch(() => null);
+          },
+        },
+        {
+          url: "/backend-api/gizmos/snorlax",
+          body: {
+            display: { name: targetName, description: "" },
+            instructions: "",
+          },
+        },
+      ];
 
-      if (createRes && createRes.ok) {
-        const createdJson = await createRes.json().catch(() => null);
-        const created = extractCreatedProjectFromResponse(createdJson);
-        if (created) {
-          notifyProjectResolved(created);
-          window.location.replace(created.projectUrl);
-          return;
+      for (const attempt of createAttempts) {
+        const createRes = await originalFetch
+          .call(window, attempt.url, {
+            method: "POST",
+            headers,
+            credentials: "include",
+            body: JSON.stringify(attempt.body),
+            __ubdInternal: true,
+          })
+          .catch(() => null);
+
+        if (createRes && createRes.ok) {
+          const createdJson = await createRes.json().catch(() => null);
+          const created = extractCreatedProjectFromResponse(createdJson);
+          if (created) {
+            notifyProjectResolved(created);
+            window.location.replace(created.projectUrl);
+            return;
+          }
+        } else {
+          errors.push(`api_${createRes?.status || "net"}`);
         }
       }
 
       // 3. Fallback: create via ChatGPT UI modal
-      const uiCreated = await findOrCreateProjectViaUI(targetName);
-      if (uiCreated) {
-        notifyProjectResolved(uiCreated);
-        if (!window.location.pathname.includes(normalizeProjectId(uiCreated.projectId))) {
-          window.location.replace(uiCreated.projectUrl);
+      const uiResult = await findOrCreateProjectViaUI(targetName);
+      if (uiResult?.project) {
+        notifyProjectResolved(uiResult.project);
+        if (!window.location.pathname.includes(normalizeProjectId(uiResult.project.projectId))) {
+          window.location.replace(uiResult.project.projectUrl);
         }
         return;
       }
+      if (uiResult?.error) errors.push(uiResult.error);
 
-      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_ERROR"));
+      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_ERROR", { detail: { reason: errors.join(", ") } }));
     } catch (err) {
       console.error("[UddoktaBD] Failed to initialize user project:", err);
-      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_ERROR"));
+      window.dispatchEvent(
+        new CustomEvent("UDDOKTABD_PROJECT_ERROR", {
+          detail: { reason: err?.message || errors.join(", ") || "exception" },
+        })
+      );
     } finally {
       state.setupRunning = false;
     }
