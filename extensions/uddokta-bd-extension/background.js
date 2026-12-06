@@ -303,7 +303,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       const payload = message.payload || {};
-      const targetUrl = payload.targetUrl;
+      let targetUrl = payload.targetUrl;
       const loginMethod = payload.loginMethod || "none";
       const loginData = payload.loginData;
 
@@ -313,6 +313,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       if (!getOrigin(targetUrl)) {
         throw new Error("Invalid target URL");
+      }
+
+      if (payload.extensionConfig) {
+        await applyAndSaveExtensionConfig(payload.extensionConfig);
+      }
+
+      // If launching ChatGPT and user already has an assigned project, open it directly
+      const isChatGptLaunch = targetUrl.includes("chatgpt.com");
+      const activeConfig = payload.extensionConfig || (await getStoredExtensionConfig());
+      if (
+        isChatGptLaunch &&
+        activeConfig?.projectIsolationEnabled !== false &&
+        activeConfig?.chatgptProject?.projectUrl
+      ) {
+        try {
+          const parsedTarget = new URL(targetUrl);
+          if (parsedTarget.pathname === "/" || parsedTarget.pathname === "") {
+            targetUrl = activeConfig.chatgptProject.projectUrl;
+          }
+        } catch {}
       }
 
       // Clear existing site data without relying on a fully loaded tab.
@@ -357,7 +377,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-// Intercept direct navigation to ChatGPT/Grok logout url and guard protected domains against hostile extensions
+// Intercept direct navigation to ChatGPT/Grok/Canva logout url and guard protected domains against hostile extensions
 chrome.webNavigation.onBeforeNavigate.addListener(
   async (details) => {
     if (!details.url) return;
@@ -368,10 +388,13 @@ chrome.webNavigation.onBeforeNavigate.addListener(
     } else if (details.url.includes("grok.com") && details.url.includes("logout")) {
       chrome.tabs.update(details.tabId, { url: "https://grok.com/" });
       return;
+    } else if (details.url.includes("canva.com") && details.url.includes("logout")) {
+      chrome.tabs.update(details.tabId, { url: "https://www.canva.com/" });
+      return;
     }
 
     if (details.frameId === 0) {
-      const protectedHosts = ["chatgpt.com", "openai.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "toolsfrog.com", "1clkaccess.store", "digitavision.com"];
+      const protectedHosts = ["chatgpt.com", "openai.com", "canva.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "toolsfrog.com", "1clkaccess.store", "digitavision.com"];
       const isProtected = protectedHosts.some(h => details.url.includes(h));
       if (isProtected) {
         const hostile = await scanForHostileExtensions();
@@ -393,6 +416,257 @@ chrome.webNavigation.onBeforeNavigate.addListener(
 );
 
 
+
+// --- UDDOKTABD UNIFIED USER-AGENT & CHATGPT PROXY MODULE ---
+const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+const TOOL_REQUEST_DOMAINS = [
+  "chatgpt.com",
+  "openai.com",
+  "oaistatic.com",
+  "oaiusercontent.com",
+  "canva.com",
+  "grok.com",
+  "x.ai",
+  "grammarly.com",
+  "digitavision.com",
+  "toolsfrog.com",
+  "1clkaccess.store",
+  "semrush.com",
+];
+
+const UA_RULE_ID = 1001;
+const proxyAuthRetries = new Map();
+
+function deriveClientHintsFromUA(ua) {
+  const fullMatch = String(ua || "").match(/(?:Chrome|CriOS)\/([\d.]+)/i);
+  const fullVer = fullMatch ? fullMatch[1] : "158.0.0.0";
+  const major = fullVer.split(".")[0] || "158";
+  const secChUa = `"Chromium";v="${major}", "Google Chrome";v="${major}", "Not.A/Brand";v="99"`;
+  const secChUaFullVersionList = `"Chromium";v="${fullVer}", "Google Chrome";v="${fullVer}", "Not.A/Brand";v="99.0.0.0"`;
+
+  let secChUaPlatform = `"Windows"`;
+  let secChUaPlatformVersion = `"15.0.0"`;
+  if (/Macintosh|Mac OS X/i.test(ua)) {
+    secChUaPlatform = `"macOS"`;
+    secChUaPlatformVersion = `"15.0.0"`;
+  } else if (/Android/i.test(ua)) {
+    secChUaPlatform = `"Android"`;
+    secChUaPlatformVersion = `"10.0.0"`;
+  } else if (/iPhone|iPad|iOS/i.test(ua)) {
+    secChUaPlatform = `"iOS"`;
+    secChUaPlatformVersion = `"18.7.0"`;
+  } else if (/Linux/i.test(ua)) {
+    secChUaPlatform = `"Linux"`;
+    secChUaPlatformVersion = `"6.5.0"`;
+  }
+
+  const secChUaMobile = /Mobile|Android|iPhone|iPad/i.test(ua) ? "?1" : "?0";
+  return { secChUa, secChUaFullVersionList, secChUaPlatform, secChUaPlatformVersion, secChUaMobile };
+}
+
+async function applyUserAgentRules(userAgent) {
+  if (!chrome.declarativeNetRequest?.updateDynamicRules) return;
+  const ua = typeof userAgent === "string" && userAgent.trim() ? userAgent.trim() : DEFAULT_USER_AGENT;
+  const {
+    secChUa,
+    secChUaFullVersionList,
+    secChUaPlatform,
+    secChUaPlatformVersion,
+    secChUaMobile,
+  } = deriveClientHintsFromUA(ua);
+
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: [UA_RULE_ID],
+      addRules: [
+        {
+          id: UA_RULE_ID,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [
+              { header: "User-Agent", operation: "set", value: ua },
+              { header: "Sec-CH-UA", operation: "set", value: secChUa },
+              { header: "Sec-CH-UA-Full-Version-List", operation: "set", value: secChUaFullVersionList },
+              { header: "Sec-CH-UA-Mobile", operation: "set", value: secChUaMobile },
+              { header: "Sec-CH-UA-Platform", operation: "set", value: secChUaPlatform },
+              { header: "Sec-CH-UA-Platform-Version", operation: "set", value: secChUaPlatformVersion },
+            ],
+          },
+          condition: {
+            requestDomains: TOOL_REQUEST_DOMAINS,
+            resourceTypes: [
+              "main_frame",
+              "sub_frame",
+              "stylesheet",
+              "script",
+              "image",
+              "font",
+              "object",
+              "xmlhttprequest",
+              "ping",
+              "media",
+              "websocket",
+              "other",
+            ],
+          },
+        },
+      ],
+    });
+  } catch (e) {
+    console.warn("[UddoktaBD] Failed to update User-Agent DNR rule:", e);
+  }
+}
+
+async function clearProxySettings() {
+  if (!chrome.proxy?.settings?.clear) return;
+  try {
+    await chrome.proxy.settings.clear({ scope: "regular" });
+  } catch (e) {
+    console.warn("[UddoktaBD] Failed to clear proxy settings:", e);
+  }
+}
+
+async function applyProxySettings(proxyConfig) {
+  if (!chrome.proxy?.settings?.set) return;
+
+  const host = String(proxyConfig?.host || "").trim().replace(/[^a-zA-Z0-9.\-:[\]]/g, "");
+  const port = parseInt(String(proxyConfig?.port || "0"), 10);
+  const enabled = Boolean(proxyConfig?.enabled && host && Number.isFinite(port) && port > 0 && port <= 65535);
+
+  if (!enabled) {
+    await clearProxySettings();
+    return;
+  }
+
+  const pacDirective = proxyConfig?.scheme === "https" ? "HTTPS" : "PROXY";
+  const pacData = `
+    function FindProxyForURL(url, host) {
+      host = (host || "").toLowerCase();
+      if (
+        host === "chatgpt.com" || shExpMatch(host, "*.chatgpt.com") ||
+        host === "openai.com" || shExpMatch(host, "*.openai.com") ||
+        host === "oaistatic.com" || shExpMatch(host, "*.oaistatic.com") ||
+        host === "oaiusercontent.com" || shExpMatch(host, "*.oaiusercontent.com")
+      ) {
+        return "${pacDirective} ${host}:${port}";
+      }
+      return "DIRECT";
+    }
+  `;
+
+  try {
+    await chrome.proxy.settings.set({
+      value: {
+        mode: "pac_script",
+        pacScript: { data: pacData },
+      },
+      scope: "regular",
+    });
+  } catch (e) {
+    console.warn("[UddoktaBD] Failed to apply ChatGPT proxy settings:", e);
+  }
+}
+
+async function getStoredExtensionConfig() {
+  const res = await chrome.storage.local.get("uddoktabd_extension_config");
+  return (
+    res?.uddoktabd_extension_config || {
+      userAgent: DEFAULT_USER_AGENT,
+      projectIsolationEnabled: true,
+      proxy: { enabled: false },
+      chatgptProject: { accountKey: "default", projectId: null, projectUrl: null, projectName: null },
+      chatgptProjects: {},
+    }
+  );
+}
+
+async function applyAndSaveExtensionConfig(incomingConfig) {
+  const existing = await getStoredExtensionConfig();
+  const hasIncomingProject = Boolean(incomingConfig?.chatgptProject);
+  const incomingProjects =
+    incomingConfig?.chatgptProjects && typeof incomingConfig.chatgptProjects === "object"
+      ? incomingConfig.chatgptProjects
+      : null;
+
+  const merged = {
+    userAgent:
+      typeof incomingConfig?.userAgent === "string" && incomingConfig.userAgent.trim()
+        ? incomingConfig.userAgent.trim()
+        : existing.userAgent || DEFAULT_USER_AGENT,
+    projectIsolationEnabled:
+      typeof incomingConfig?.projectIsolationEnabled === "boolean"
+        ? incomingConfig.projectIsolationEnabled
+        : existing.projectIsolationEnabled ?? true,
+    proxy: incomingConfig?.proxy !== null && incomingConfig?.proxy !== undefined ? incomingConfig.proxy : existing.proxy,
+    chatgptProject: hasIncomingProject
+      ? {
+          accountKey: incomingConfig.chatgptProject.accountKey || "default",
+          projectId: incomingConfig.chatgptProject.projectId ?? null,
+          projectUrl: incomingConfig.chatgptProject.projectUrl ?? null,
+          projectName: incomingConfig.chatgptProject.projectName ?? existing.chatgptProject?.projectName ?? null,
+        }
+      : existing.chatgptProject,
+    chatgptProjects: incomingProjects !== null ? incomingProjects : existing.chatgptProjects || {},
+  };
+
+  await chrome.storage.local.set({ uddoktabd_extension_config: merged });
+  await applyUserAgentRules(merged.userAgent);
+  if (merged.proxy) {
+    await applyProxySettings(merged.proxy);
+  }
+  return merged;
+}
+
+if (chrome.webRequest?.onAuthRequired) {
+  chrome.webRequest.onAuthRequired.addListener(
+    (details, callback) => {
+      if (!details.isProxy) {
+        callback({});
+        return;
+      }
+
+      (async () => {
+        try {
+          const now = Date.now();
+          const prev = proxyAuthRetries.get(details.requestId);
+          if (prev && now - prev.ts < 15000 && prev.count >= 2) {
+            callback({ cancel: true });
+            return;
+          }
+          proxyAuthRetries.set(details.requestId, {
+            count: prev && now - prev.ts < 15000 ? prev.count + 1 : 1,
+            ts: now,
+          });
+          if (proxyAuthRetries.size > 100) {
+            for (const [k, v] of proxyAuthRetries.entries()) {
+              if (now - v.ts > 30000) proxyAuthRetries.delete(k);
+            }
+          }
+
+          const config = await getStoredExtensionConfig();
+          const proxy = config?.proxy;
+          if (proxy?.enabled && (proxy.username || proxy.password)) {
+            callback({
+              authCredentials: {
+                username: String(proxy.username || ""),
+                password: String(proxy.password || ""),
+              },
+            });
+            return;
+          }
+          callback({});
+        } catch {
+          callback({});
+        }
+      })();
+    },
+    { urls: ["<all_urls>"] },
+    ["asyncBlocking"]
+  );
+}
 
 // --- UDDOKTABD SECURITY MODULE ---
 // Defaults to live production, but automatically adapts if accessed from localhost:3003
@@ -514,7 +788,7 @@ async function getOrCreateDeviceId() {
 }
 
 async function purgeAllToolCookies() {
-  const TOOL_KEYWORDS = ["chatgpt", "openai", "grok", "x.ai", "semrush", "grammarly", "digitavision", "toolsfrog", "1clkaccess"];
+  const TOOL_KEYWORDS = ["chatgpt", "openai", "oaistatic", "oaiusercontent", "canva", "grok", "x.ai", "semrush", "grammarly", "digitavision", "toolsfrog", "1clkaccess"];
   try {
     const allCookies = await chrome.cookies.getAll({});
     let removedCount = 0;
@@ -547,9 +821,12 @@ async function purgeAllToolCookies() {
 async function purgeAllToolBrowsingData() {
   const origins = [
     "https://chatgpt.com",
+    "https://www.chatgpt.com",
     "https://auth.openai.com",
     "https://platform.openai.com",
     "https://openai.com",
+    "https://canva.com",
+    "https://www.canva.com",
     "https://grok.com",
     "https://x.ai",
     "https://semrush.com",
@@ -582,7 +859,7 @@ async function purgeAllToolBrowsingData() {
 }
 
 async function reloadAllToolTabs() {
-  const TOOL_DOMAINS = ["chatgpt.com", "openai.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "digitavision.com", "toolsfrog.com", "1clkaccess.store"];
+  const TOOL_DOMAINS = ["chatgpt.com", "openai.com", "canva.com", "grok.com", "x.ai", "semrush.com", "grammarly.com", "digitavision.com", "toolsfrog.com", "1clkaccess.store"];
   try {
     if (chrome.tabs && chrome.tabs.query) {
       const tabs = await chrome.tabs.query({});
@@ -603,6 +880,7 @@ async function reloadAllToolTabs() {
 
 async function purgeAllToolData() {
   console.log("[UddoktaBD Security] >>> PURGING ALL TOOL SESSIONS, COOKIES & RELOADING TABS <<<");
+  await clearProxySettings();
   await purgeAllToolCookies();
   await purgeAllToolBrowsingData();
   await reloadAllToolTabs();
@@ -649,13 +927,15 @@ async function performSync() {
        const data = await res.json();
        if (data.action === "PURGE") {
          await purgeAllToolData();
-         await chrome.storage.local.remove(["uddoktabd_user_id"]);
+         await chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config"]);
          
          await fetch(`${BACKEND_URL}/api/extension/sync`, {
            method: "POST",
            headers: { "Content-Type": "application/json" },
            body: JSON.stringify({ uid: currentUserId, deviceId: currentDeviceId, action: "ACK_PURGE" })
          });
+       } else if (data.extensionConfig) {
+         await applyAndSaveExtensionConfig(data.extensionConfig);
        }
        
        if (logs.length > 0) {
@@ -669,6 +949,11 @@ async function performSync() {
 
 async function setupSecurity() {
   currentDeviceId = await getOrCreateDeviceId();
+  const existingConfig = await getStoredExtensionConfig();
+  await applyUserAgentRules(existingConfig?.userAgent || DEFAULT_USER_AGENT);
+  if (existingConfig?.proxy?.enabled) {
+    await applyProxySettings(existingConfig.proxy);
+  }
   
   chrome.alarms.create("sync_heartbeat", { periodInMinutes: 2 });
   chrome.alarms.onAlarm.addListener((alarm) => {
@@ -682,6 +967,7 @@ async function setupSecurity() {
 
 // Add listener to register userId when website sends it
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message) return false;
   if (message.origin && (message.origin.includes("localhost") || message.origin.includes("uddoktabd.com"))) {
     BACKEND_URL = message.origin;
     chrome.storage.local.set({ uddoktabd_backend_url: message.origin });
@@ -689,6 +975,95 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "UDDOKTABD_HEARTBEAT") {
     sendResponse({ ok: true, active: true });
+    return true;
+  } else if (message.type === "GET_CHATGPT_CONFIG") {
+    (async () => {
+      const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+      const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+      sendResponse({ ok: true, userId: storage.uddoktabd_user_id || null, config });
+    })();
+    return true;
+  } else if (message.type === "SAVE_CHATGPT_PROJECT") {
+    (async () => {
+      try {
+        if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
+        const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+        const currentUserId = storage.uddoktabd_user_id;
+        const existingConfig = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+        const updatedProject = {
+          accountKey: message.accountKey || existingConfig?.chatgptProject?.accountKey || "default",
+          projectId: message.projectId,
+          projectUrl: message.projectUrl,
+          projectName: message.projectName || existingConfig?.chatgptProject?.projectName || "UBD-Workspace",
+        };
+        const updatedProjectsMap = {
+          ...(existingConfig?.chatgptProjects || {}),
+          [updatedProject.accountKey]: updatedProject,
+        };
+        const nextConfig = {
+          ...existingConfig,
+          chatgptProject: updatedProject,
+          chatgptProjects: updatedProjectsMap,
+        };
+        await chrome.storage.local.set({ uddoktabd_extension_config: nextConfig });
+
+        if (currentUserId) {
+          await fetch(`${BACKEND_URL}/api/extension/chatgpt-project`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              uid: currentUserId,
+              deviceId: currentDeviceId,
+              ...updatedProject,
+            }),
+          });
+        }
+        sendResponse({ ok: true, chatgptProject: updatedProject });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Failed to save ChatGPT project" });
+      }
+    })();
+    return true;
+  } else if (message.type === "CLEAR_CHATGPT_PROJECT") {
+    (async () => {
+      try {
+        if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
+        const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+        const currentUserId = storage.uddoktabd_user_id;
+        const existingConfig = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+        const accountKey = message.accountKey || existingConfig?.chatgptProject?.accountKey || "default";
+        const clearedProject = {
+          accountKey,
+          projectId: null,
+          projectUrl: null,
+          projectName: existingConfig?.chatgptProject?.projectName || null,
+        };
+        const updatedProjectsMap = { ...(existingConfig?.chatgptProjects || {}) };
+        delete updatedProjectsMap[accountKey];
+        await chrome.storage.local.set({
+          uddoktabd_extension_config: {
+            ...existingConfig,
+            chatgptProject: clearedProject,
+            chatgptProjects: updatedProjectsMap,
+          },
+        });
+        if (currentUserId) {
+          await fetch(`${BACKEND_URL}/api/extension/chatgpt-project`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              uid: currentUserId,
+              deviceId: currentDeviceId,
+              accountKey,
+              clear: true,
+            }),
+          });
+        }
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Failed to clear ChatGPT project" });
+      }
+    })();
     return true;
   } else if (message.type === "REGISTER_USER_ID") {
     chrome.storage.local.set({ uddoktabd_user_id: message.userId });
@@ -699,7 +1074,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
   } else if (message.type === "LOGOUT") {
     console.log("[UddoktaBD Security] LOGOUT message received from website bridge");
-    chrome.storage.local.remove(["uddoktabd_user_id"]);
+    chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config"]);
     purgeAllToolData().then(() => {
       sendResponse({ ok: true });
     });

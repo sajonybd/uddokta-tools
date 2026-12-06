@@ -3,6 +3,8 @@ import dbConnect from "@/lib/mongodb";
 import User from "@/models/User";
 import UserDevice from "@/models/UserDevice";
 import SecurityLog from "@/models/SecurityLog";
+import Subscription from "@/models/Subscription";
+import { getExtensionConfigForUser } from "@/lib/extension-config";
 
 export async function POST(req: Request) {
   try {
@@ -46,7 +48,7 @@ export async function POST(req: Request) {
              ip: req.headers.get("x-forwarded-for") || "unknown"
           });
           
-          if (log.severity === "CRITICAL" || log.type === "MALICIOUS_EXTENSION_DETECTED" || log.type === "REVERSE_ENGINEERING_ATTEMPT") {
+          if (log.severity === "CRITICAL" || log.type === "MALICIOUS_EXTENSION_DETECTED") {
               shouldLockUser = true;
               lockReason = log.type;
           }
@@ -54,7 +56,7 @@ export async function POST(req: Request) {
     }
 
     // 3. Check User status for actions
-    const user = await User.findById(uid).select("role status isLocked lockedUntil forcePurgePending lockReason");
+    const user = await User.findById(uid).select("role status isLocked lockedUntil forcePurgePending lockReason customId");
     if (!user) {
        return NextResponse.json({ action: "PURGE" }); // User deleted
     }
@@ -87,7 +89,23 @@ export async function POST(req: Request) {
        return NextResponse.json({ action: "PURGE" });
     }
 
-    return NextResponse.json({ status: "ok" });
+    const hasActiveSub =
+      user.role === "admin" ||
+      Boolean(
+        await Subscription.exists({
+          user: uid,
+          status: "active",
+          endDate: { $gt: new Date() },
+        })
+      );
+
+    const extensionConfig = await getExtensionConfigForUser({
+      userId: String(user._id),
+      customId: user.customId ?? null,
+      includeProxy: hasActiveSub && device.status === "ACTIVE",
+    });
+
+    return NextResponse.json({ status: "ok", extensionConfig });
     
   } catch (error) {
     console.error("Extension sync API error:", error);

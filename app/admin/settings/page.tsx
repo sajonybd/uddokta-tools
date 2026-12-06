@@ -6,13 +6,40 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Loader2, Save, RefreshCw, BarChart, Facebook, MousePointerClick, Palette, Phone, Percent } from "lucide-react";
+import { Loader2, Save, RefreshCw, BarChart, Facebook, MousePointerClick, Palette, Phone, Percent, Shield } from "lucide-react";
 import { toast } from "@/components/ui/use-toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
+const DEFAULT_EXTENSION_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+const UA_PRESETS = [
+  {
+    label: "Windows 10/11 (Chrome 158)",
+    value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  },
+  {
+    label: "macOS (Chrome 158)",
+    value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  },
+  {
+    label: "Linux (Chrome 158)",
+    value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  },
+];
 
 export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resettingProjects, setResettingProjects] = useState(false);
   const [settings, setSettings] = useState({
     siteName: "",
     siteTagline: "",
@@ -36,7 +63,15 @@ export default function SettingsPage() {
     ga4MeasurementId: "",
     facebookPixelId: "",
     facebookCapiToken: "",
-    microsoftClarityId: ""
+    microsoftClarityId: "",
+    extensionUserAgent: DEFAULT_EXTENSION_UA,
+    chatgptProxyEnabled: false,
+    chatgptProxyScheme: "http",
+    chatgptProxyHost: "",
+    chatgptProxyPort: 0,
+    chatgptProxyUsername: "",
+    chatgptProxyPassword: "",
+    chatgptProjectIsolationEnabled: true
   });
 
   useEffect(() => {
@@ -73,7 +108,15 @@ export default function SettingsPage() {
             ga4MeasurementId: data.ga4MeasurementId || "",
             facebookPixelId: data.facebookPixelId || "",
             facebookCapiToken: data.facebookCapiToken || "",
-            microsoftClarityId: data.microsoftClarityId || ""
+            microsoftClarityId: data.microsoftClarityId || "",
+            extensionUserAgent: data.extensionUserAgent || DEFAULT_EXTENSION_UA,
+            chatgptProxyEnabled: Boolean(data.chatgptProxyEnabled),
+            chatgptProxyScheme: data.chatgptProxyScheme || "http",
+            chatgptProxyHost: data.chatgptProxyHost || "",
+            chatgptProxyPort: data.chatgptProxyPort ?? 0,
+            chatgptProxyUsername: data.chatgptProxyUsername || "",
+            chatgptProxyPassword: data.chatgptProxyPassword || "",
+            chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true
           });
         }
       }
@@ -106,6 +149,23 @@ export default function SettingsPage() {
     }
   };
 
+  const handleResetChatGptProjects = async () => {
+    setResettingProjects(true);
+    try {
+      const res = await fetch('/api/admin/chatgpt-projects/reset', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Failed");
+      toast({
+        title: "ChatGPT user projects reset",
+        description: `Cleared ${data.deletedCount ?? 0} saved project mapping(s). Users will automatically get fresh projects on the current ChatGPT account.`,
+      });
+    } catch {
+      toast({ title: "Failed to reset ChatGPT projects", variant: "destructive" });
+    } finally {
+      setResettingProjects(false);
+    }
+  };
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setSettings((prev) => ({ ...prev, [e.target.id]: e.target.value }));
   };
@@ -120,9 +180,10 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="branding" className="w-full">
-        <TabsList className="grid w-full grid-cols-6 mb-4">
+        <TabsList className="grid w-full grid-cols-7 mb-4">
           <TabsTrigger value="branding"><Palette className="w-4 h-4 mr-2"/>Branding</TabsTrigger>
           <TabsTrigger value="contact"><Phone className="w-4 h-4 mr-2"/>Contact</TabsTrigger>
+          <TabsTrigger value="extension"><Shield className="w-4 h-4 mr-2"/>Extension</TabsTrigger>
           <TabsTrigger value="affiliate"><Percent className="w-4 h-4 mr-2"/>Affiliate</TabsTrigger>
           <TabsTrigger value="google"><BarChart className="w-4 h-4 mr-2"/>Google</TabsTrigger>
           <TabsTrigger value="facebook"><Facebook className="w-4 h-4 mr-2"/>Facebook / Meta</TabsTrigger>
@@ -211,6 +272,182 @@ export default function SettingsPage() {
                 <Label htmlFor="extensionDownloadUrl">Extension Download URL (Restricted)</Label>
                 <Input id="extensionDownloadUrl" placeholder="https://chromewebstore.google.com/..." value={settings.extensionDownloadUrl} onChange={handleChange} />
                 <p className="text-xs text-muted-foreground">Used by /download/extension. Only active subscribers can access the redirect.</p>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="extension" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Unified Browser User-Agent</CardTitle>
+              <CardDescription>
+                Applies the exact same User-Agent header and browser fingerprint across ChatGPT, Canva, and all extension-managed tools.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="extensionUserAgent">Extension User-Agent</Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {UA_PRESETS.map((preset) => (
+                      <Button
+                        key={preset.label}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setSettings((prev) => ({ ...prev, extensionUserAgent: preset.value }))}
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                <Textarea
+                  id="extensionUserAgent"
+                  rows={2}
+                  placeholder={DEFAULT_EXTENSION_UA}
+                  value={settings.extensionUserAgent}
+                  onChange={handleChange}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Synced automatically to active user extensions so every subscriber shares the exact same browser User-Agent.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>ChatGPT Dedicated Proxy (HTTP / HTTPS)</CardTitle>
+              <CardDescription>
+                Routes only ChatGPT &amp; OpenAI traffic through your dedicated proxy via PAC script to prevent IP-mismatch session logouts.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="chatgptProxyEnabled">Enable ChatGPT Proxy</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Only chatgpt.com, openai.com, oaistatic.com, and oaiusercontent.com use this proxy; all other sites stay direct.
+                  </p>
+                </div>
+                <Switch
+                  id="chatgptProxyEnabled"
+                  checked={settings.chatgptProxyEnabled}
+                  onCheckedChange={(checked) => setSettings((prev) => ({ ...prev, chatgptProxyEnabled: checked }))}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="space-y-2">
+                  <Label htmlFor="chatgptProxyScheme">Protocol</Label>
+                  <Select
+                    value={settings.chatgptProxyScheme}
+                    onValueChange={(val) => setSettings((prev) => ({ ...prev, chatgptProxyScheme: val }))}
+                  >
+                    <SelectTrigger id="chatgptProxyScheme">
+                      <SelectValue placeholder="HTTP" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="http">HTTP</SelectItem>
+                      <SelectItem value="https">HTTPS</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="chatgptProxyHost">Proxy Host / IP</Label>
+                  <Input
+                    id="chatgptProxyHost"
+                    placeholder="123.45.67.89"
+                    value={settings.chatgptProxyHost}
+                    onChange={handleChange}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="chatgptProxyPort">Proxy Port</Label>
+                  <Input
+                    id="chatgptProxyPort"
+                    type="number"
+                    min="0"
+                    max="65535"
+                    placeholder="8080"
+                    value={settings.chatgptProxyPort || ""}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        chatgptProxyPort: parseInt(e.target.value || "0", 10) || 0,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="chatgptProxyUsername">Proxy Username</Label>
+                  <Input
+                    id="chatgptProxyUsername"
+                    placeholder="proxy_user"
+                    value={settings.chatgptProxyUsername}
+                    onChange={handleChange}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="chatgptProxyPassword">Proxy Password</Label>
+                  <Input
+                    id="chatgptProxyPassword"
+                    type="password"
+                    placeholder="••••••••"
+                    value={settings.chatgptProxyPassword}
+                    onChange={handleChange}
+                  />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>ChatGPT Project Isolation &amp; Privacy</CardTitle>
+              <CardDescription>
+                Hides shared account chats, other projects, and account details; automatically creates and locks each user to their own separate ChatGPT Project.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="chatgptProjectIsolationEnabled">Enforce Separate Project Per User</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Each user only sees and uses their own dedicated project so subscribers never see another user&apos;s chats or usage.
+                  </p>
+                </div>
+                <Switch
+                  id="chatgptProjectIsolationEnabled"
+                  checked={settings.chatgptProjectIsolationEnabled}
+                  onCheckedChange={(checked) =>
+                    setSettings((prev) => ({ ...prev, chatgptProjectIsolationEnabled: checked }))
+                  }
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 bg-muted/30">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-medium">Switched ChatGPT Account?</div>
+                  <p className="text-xs text-muted-foreground">
+                    Clear cached per-user project links if you switched to a different ChatGPT account (the extension also auto-detects account changes).
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={resettingProjects}
+                  onClick={handleResetChatGptProjects}
+                >
+                  {resettingProjects && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                  Reset Saved Projects
+                </Button>
               </div>
             </CardContent>
           </Card>

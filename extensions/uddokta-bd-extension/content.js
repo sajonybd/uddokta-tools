@@ -18,7 +18,8 @@
     if (event.source !== window || !event.data || event.origin !== currentOrigin) return;
 
     if (event.data.type === "UDDOKTABD_EXTENSION_PING") {
-      window.postMessage({ type: "UDDOKTABD_EXTENSION_READY", requestId: event.data.requestId, version: "2.0.0" }, currentOrigin);
+      const extVersion = (typeof chrome !== "undefined" && chrome.runtime?.getManifest) ? chrome.runtime.getManifest()?.version || "2.1.0" : "2.1.0";
+      window.postMessage({ type: "UDDOKTABD_EXTENSION_READY", requestId: event.data.requestId, version: extVersion }, currentOrigin);
       return;
     }
 

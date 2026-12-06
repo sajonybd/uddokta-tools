@@ -1,51 +1,436 @@
 (function () {
-  // Read the icon URL passed from the isolated world content script
+  const DEFAULT_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
+  const hostname = (window.location.hostname || "").toLowerCase();
+  const isChatGptHost = hostname === "chatgpt.com" || hostname.endsWith(".chatgpt.com");
+
   const getIconUrl = () => {
     return document.documentElement.getAttribute("data-uddoktabd-icon") || "";
   };
 
-  // Intercept window.fetch
+  function getCachedUA() {
+    try {
+      const attr = document.documentElement.getAttribute("data-ubd-ua");
+      if (attr) return attr;
+      const ss = window.sessionStorage.getItem("__ubd_ua");
+      if (ss) return ss;
+    } catch {}
+    return DEFAULT_UA;
+  }
+
+  function getCachedConfig() {
+    try {
+      const raw = window.sessionStorage.getItem("__ubd_cfg");
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return null;
+  }
+
+  const cachedCfg = getCachedConfig();
+  const state = {
+    userAgent: getCachedUA(),
+    projectIsolationEnabled:
+      typeof cachedCfg?.projectIsolationEnabled === "boolean" ? cachedCfg.projectIsolationEnabled : true,
+    allowedProjectId: cachedCfg?.projectId || "",
+    allowedProjectUrl: cachedCfg?.projectUrl || "",
+    activeAccountKey: cachedCfg?.accountKey || "default",
+    detectedAccountKey: "",
+    targetProjectName: cachedCfg?.projectName || "",
+    chatgptProjects: cachedCfg?.chatgptProjects || {},
+    userId: cachedCfg?.userId || "",
+    configLoaded: Boolean(cachedCfg),
+    setupRunning: false,
+    setupDone: false,
+    accountVerified: false,
+  };
+
+  function hashAccountIdentifier(raw) {
+    const str = String(raw || "").trim().toLowerCase();
+    if (!str) return "";
+    let h1 = 0x811c9dc5;
+    let h2 = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c ^ (i & 0xff);
+      h2 = Math.imul(h2, 0x01000193);
+    }
+    return `oai_${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+  }
+
+  function normalizeProjectId(val) {
+    if (!val || typeof val !== "string") return "";
+    const m = val.match(/(g-p-[a-f0-9]{16,})/i);
+    if (m) return m[1].toLowerCase();
+    const m2 = val.match(/\/g\/([^/?#]+)/i);
+    if (m2) {
+      const sub = m2[1].match(/(g-p-[a-f0-9]{16,})/i);
+      return sub ? sub[1].toLowerCase() : m2[1].toLowerCase();
+    }
+    return val.trim().toLowerCase();
+  }
+
+  function extractRawProjectId(val) {
+    if (!val || typeof val !== "string") return "";
+    const m = val.match(/(g-p-[a-f0-9]{16,})/i);
+    if (m) return m[1];
+    const m2 = val.match(/\/g\/([^/?#]+)/i);
+    if (m2) return m2[1];
+    return val.trim();
+  }
+
+  function buildProjectUrl(projectId) {
+    const raw = extractRawProjectId(projectId);
+    return `https://chatgpt.com/g/${raw}/project`;
+  }
+
+  // --- 1. Unified User-Agent Spoofing in MAIN world ---
+  function applyNavigatorUASpoof() {
+    try {
+      const navProto = Object.getPrototypeOf(navigator);
+      Object.defineProperty(navProto, "userAgent", {
+        get: () => state.userAgent || DEFAULT_UA,
+        configurable: true,
+      });
+      Object.defineProperty(navProto, "appVersion", {
+        get: () => (state.userAgent || DEFAULT_UA).replace(/^Mozilla\//, ""),
+        configurable: true,
+      });
+      Object.defineProperty(navProto, "platform", {
+        get: () => {
+          const ua = state.userAgent || DEFAULT_UA;
+          if (/Macintosh|Mac OS X/i.test(ua)) return "MacIntel";
+          if (/Android/i.test(ua)) return "Linux armv8l";
+          if (/Linux/i.test(ua)) return "Linux x86_64";
+          return "Win32";
+        },
+        configurable: true,
+      });
+
+      if (navigator.userAgentData) {
+        const origUAD = navigator.userAgentData;
+        const buildBrands = () => {
+          const ua = state.userAgent || DEFAULT_UA;
+          const m = ua.match(/(?:Chrome|CriOS)\/(\d+)/i);
+          const major = m ? m[1] : "158";
+          return [
+            { brand: "Chromium", version: major },
+            { brand: "Google Chrome", version: major },
+            { brand: "Not.A/Brand", version: "99" },
+          ];
+        };
+        const getPlatformName = () => {
+          const ua = state.userAgent || DEFAULT_UA;
+          if (/Macintosh|Mac OS X/i.test(ua)) return "macOS";
+          if (/Android/i.test(ua)) return "Android";
+          if (/iPhone|iPad|iOS/i.test(ua)) return "iOS";
+          if (/Linux/i.test(ua)) return "Linux";
+          return "Windows";
+        };
+        const getPlatformVersion = () => {
+          const ua = state.userAgent || DEFAULT_UA;
+          if (/Macintosh|Mac OS X/i.test(ua)) return "15.0.0";
+          if (/Android/i.test(ua)) return "10.0.0";
+          if (/iPhone|iPad|iOS/i.test(ua)) return "18.7.0";
+          if (/Linux/i.test(ua)) return "6.5.0";
+          return "15.0.0";
+        };
+        const getFullVersion = () => {
+          const ua = state.userAgent || DEFAULT_UA;
+          const m = ua.match(/(?:Chrome|CriOS)\/([\d.]+)/i);
+          return m ? m[1] : "158.0.0.0";
+        };
+
+        const spoofedUAD = {
+          get brands() {
+            return buildBrands();
+          },
+          get mobile() {
+            return /Mobile|Android|iPhone|iPad/i.test(state.userAgent || DEFAULT_UA);
+          },
+          get platform() {
+            return getPlatformName();
+          },
+          toJSON() {
+            return {
+              brands: this.brands,
+              mobile: this.mobile,
+              platform: this.platform,
+            };
+          },
+          async getHighEntropyValues(hints) {
+            let base = {};
+            try {
+              if (typeof origUAD.getHighEntropyValues === "function") {
+                base = await origUAD.getHighEntropyValues(hints);
+              }
+            } catch {}
+            const fullVer = getFullVersion();
+            return {
+              ...base,
+              brands: buildBrands(),
+              mobile: /Mobile|Android|iPhone|iPad/i.test(state.userAgent || DEFAULT_UA),
+              platform: getPlatformName(),
+              platformVersion: getPlatformVersion(),
+              uaFullVersion: fullVer,
+              fullVersionList: [
+                { brand: "Chromium", version: fullVer },
+                { brand: "Google Chrome", version: fullVer },
+                { brand: "Not.A/Brand", version: "99.0.0.0" },
+              ],
+            };
+          },
+        };
+
+        Object.defineProperty(navProto, "userAgentData", {
+          get: () => spoofedUAD,
+          configurable: true,
+        });
+      }
+    } catch {}
+  }
+
+  applyNavigatorUASpoof();
+
+  // --- 2. Network Fetch & XHR Interception ---
   const originalFetch = window.fetch;
-  window.fetch = async function (...args) {
-    const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
 
-    if (url.includes("/backend-api/me") || url.includes("/api/auth/session")) {
-      const response = await originalFetch.apply(this, args);
-      if (response.ok) {
-        try {
-          const data = await response.json();
-          const iconUrl = getIconUrl();
+  function scrubUserIdentity(url, data) {
+    if (!data || typeof data !== "object") return data;
+    const iconUrl = getIconUrl();
 
-          if (url.includes("/backend-api/me")) {
-            if (data) {
-              data.name = "UddoktaBD.Com";
-              if (iconUrl) {
-                data.picture = iconUrl;
-                data.image = iconUrl;
-              }
-            }
-          } else if (url.includes("/api/auth/session")) {
-            if (data && data.user) {
-              data.user.name = "UddoktaBD.Com";
-              if (iconUrl) {
-                data.user.image = iconUrl;
-              }
-            }
-          }
-
-          // Return a reconstructed response with spoofed data
-          return new Response(JSON.stringify(data), {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-          });
-        } catch (e) {
-          console.error("Error modifying auth response:", e);
+    if (url.includes("/backend-api/me")) {
+      data.name = "UddoktaBD.Com";
+      data.email = "member@uddoktabd.com";
+      if ("phone_number" in data) data.phone_number = null;
+      if (iconUrl) {
+        data.picture = iconUrl;
+        data.image = iconUrl;
+      }
+    } else if (url.includes("/api/auth/session")) {
+      if (data.user) {
+        data.user.name = "UddoktaBD.Com";
+        data.user.email = "member@uddoktabd.com";
+        if (iconUrl) {
+          data.user.image = iconUrl;
         }
       }
     }
+    return data;
+  }
 
-    return originalFetch.apply(this, args);
+  function itemMatchesAllowedProject(item, allowedNorm) {
+    if (!item || !allowedNorm) return false;
+    const candidates = [
+      item.id,
+      item.gizmo_id,
+      item.conversation_template_id,
+      item.project_id,
+      item.short_url,
+      item.gizmo?.id,
+      item.gizmo?.short_url,
+      item.resource?.gizmo?.id,
+      item.resource?.gizmo?.short_url,
+    ];
+    return candidates.some((c) => c && normalizeProjectId(String(c)) === allowedNorm);
+  }
+
+  function filterChatGptPayload(url, data, method) {
+    if (!isChatGptHost || !state.projectIsolationEnabled) return data;
+    if (!data || typeof data !== "object") return data;
+
+    const allowedNorm = normalizeProjectId(state.allowedProjectId);
+
+    // Search results: always hide cross-user chats
+    if (url.includes("/backend-api/conversations/search") || url.includes("/backend-api/search")) {
+      if (Array.isArray(data.items)) {
+        data.items = allowedNorm ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+      }
+      if (Array.isArray(data.results)) {
+        data.results = allowedNorm ? data.results.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+      }
+      if (typeof data.total === "number") {
+        data.total = Array.isArray(data.items) ? data.items.length : 0;
+      }
+      return data;
+    }
+
+    // Conversation list: hide all non-project chats and other users' project chats
+    if (url.includes("/backend-api/conversations")) {
+      if (Array.isArray(data.items)) {
+        data.items = allowedNorm ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.total = data.items.length;
+        data.has_missing_conversations = false;
+      }
+      return data;
+    }
+
+    // Single conversation fetch: block viewing chats outside user's own project
+    if (/\/backend-api\/conversation\/[a-zA-Z0-9_-]+/.test(url) && (!method || method.toUpperCase() === "GET")) {
+      const convProj = normalizeProjectId(
+        data.gizmo_id || data.conversation_template_id || data.project_id || ""
+      );
+      if (allowedNorm && convProj !== allowedNorm) {
+        if (state.allowedProjectUrl && !window.location.pathname.includes(allowedNorm)) {
+          setTimeout(() => window.location.replace(state.allowedProjectUrl), 0);
+        }
+        return {
+          title: "Restricted Workspace",
+          mapping: {},
+          current_node: null,
+        };
+      }
+      return data;
+    }
+
+    // Sidebar / Projects / Gizmos list: show ONLY user's own project
+    if (
+      url.includes("/backend-api/gizmos/snorlax/sidebar") ||
+      url.includes("/backend-api/gizmos/bootstrap") ||
+      url.includes("/backend-api/projects") ||
+      /\/backend-api\/gizmos(\?|$)/.test(url)
+    ) {
+      if (Array.isArray(data)) {
+        return allowedNorm ? data.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+      }
+      if (Array.isArray(data.items)) {
+        data.items = allowedNorm ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+      }
+      if (Array.isArray(data.gizmos)) {
+        data.gizmos = allowedNorm ? data.gizmos.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+      }
+      if (Array.isArray(data.list)) {
+        data.list = allowedNorm ? data.list.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+      }
+      if ("cursor" in data) data.cursor = null;
+      return data;
+    }
+
+    return data;
+  }
+
+  function extractCreatedProjectFromResponse(data) {
+    if (!data || typeof data !== "object") return null;
+    const rawId =
+      data.gizmo?.id ||
+      data.resource?.gizmo?.id ||
+      data.id ||
+      data.project?.id ||
+      "";
+    if (typeof rawId === "string" && rawId.includes("g-p-")) {
+      const projectId = extractRawProjectId(rawId);
+      const shortUrl = data.gizmo?.short_url || data.short_url || "";
+      const projectUrl =
+        shortUrl && shortUrl.startsWith("/g/")
+          ? `https://chatgpt.com${shortUrl}`
+          : buildProjectUrl(projectId);
+      const name =
+        data.gizmo?.display?.name ||
+        data.display?.name ||
+        state.targetProjectName ||
+        "UBD-Workspace";
+      return { projectId, projectUrl, projectName: name };
+    }
+    return null;
+  }
+
+  function isProtectedEndpoint(url) {
+    if (!url) return false;
+    return (
+      url.includes("/backend-api/me") ||
+      url.includes("/api/auth/session") ||
+      (isChatGptHost &&
+        state.projectIsolationEnabled &&
+        (url.includes("/backend-api/conversations") ||
+          url.includes("/backend-api/conversation/") ||
+          url.includes("/backend-api/search") ||
+          url.includes("/backend-api/gizmos") ||
+          url.includes("/backend-api/projects")))
+    );
+  }
+
+  window.fetch = async function (...args) {
+    const req = args[0];
+    const init = args[1] || {};
+    const url = typeof req === "string" ? req : req?.url || "";
+    const method = (init.method || (typeof req !== "string" ? req?.method : "GET") || "GET").toUpperCase();
+
+    // Bypass filter for our own internal setup requests
+    if (init.__ubdInternal) {
+      const cleanInit = { ...init };
+      delete cleanInit.__ubdInternal;
+      return originalFetch.call(this, req, cleanInit);
+    }
+
+    // Prevent deleting projects
+    if (
+      isChatGptHost &&
+      state.projectIsolationEnabled &&
+      method === "DELETE" &&
+      /\/backend-api\/(gizmos|projects)\//.test(url)
+    ) {
+      return new Response(JSON.stringify({ detail: "Project deletion is disabled." }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const response = await originalFetch.apply(this, args);
+
+    // Detect stale/deleted assigned project
+    if (
+      isChatGptHost &&
+      state.projectIsolationEnabled &&
+      state.allowedProjectId &&
+      (response.status === 404 || response.status === 403) &&
+      url.includes(`/backend-api/gizmos/${extractRawProjectId(state.allowedProjectId)}`)
+    ) {
+      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE"));
+    }
+
+    // Capture newly created project if ChatGPT UI created one
+    if (
+      isChatGptHost &&
+      state.projectIsolationEnabled &&
+      method === "POST" &&
+      (url.includes("/backend-api/gizmos") || url.includes("/backend-api/projects")) &&
+      response.ok
+    ) {
+      try {
+        const cloned = response.clone();
+        const createdJson = await cloned.json();
+        const created = extractCreatedProjectFromResponse(createdJson);
+        if (created) {
+          notifyProjectResolved(created);
+        }
+      } catch {}
+    }
+
+    if (response.ok && isProtectedEndpoint(url)) {
+      try {
+        let data = await response.json();
+        if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
+          const rawAcctId = data?.user?.id || data?.user?.email || data?.id || data?.email || "";
+          if (rawAcctId) {
+            handleDetectedAccount(rawAcctId);
+          }
+        }
+        data = scrubUserIdentity(url, data);
+        data = filterChatGptPayload(url, data, method);
+
+        return new Response(JSON.stringify(data), {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      } catch (e) {
+        console.error("Error modifying response:", e);
+      }
+    }
+
+    return response;
   };
 
   // Intercept XMLHttpRequest for complete coverage
@@ -53,41 +438,33 @@
   const originalSend = XMLHttpRequest.prototype.send;
 
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-    this._url = url;
+    this._ubdUrl = typeof url === "string" ? url : String(url || "");
+    this._ubdMethod = (method || "GET").toUpperCase();
     return originalOpen.apply(this, [method, url, ...rest]);
   };
 
   XMLHttpRequest.prototype.send = function (body) {
-    const url = this._url || "";
-    if (url.includes("/backend-api/me") || url.includes("/api/auth/session")) {
+    const url = this._ubdUrl || "";
+    const method = this._ubdMethod || "GET";
+    if (isProtectedEndpoint(url)) {
       const originalOnReadyStateChange = this.onreadystatechange;
       this.onreadystatechange = function () {
         if (this.readyState === 4 && this.status === 200) {
           try {
-            const data = JSON.parse(this.responseText);
-            const iconUrl = getIconUrl();
-
-            if (url.includes("/backend-api/me")) {
-              if (data) {
-                data.name = "UddoktaBD.Com";
-                if (iconUrl) {
-                  data.picture = iconUrl;
-                  data.image = iconUrl;
-                }
-              }
-            } else if (url.includes("/api/auth/session")) {
-              if (data && data.user) {
-                data.user.name = "UddoktaBD.Com";
-                if (iconUrl) {
-                  data.user.image = iconUrl;
-                }
+            let data = JSON.parse(this.responseText);
+            if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
+              const rawAcctId = data?.user?.id || data?.user?.email || data?.id || data?.email || "";
+              if (rawAcctId) {
+                handleDetectedAccount(rawAcctId);
               }
             }
-
-            Object.defineProperty(this, "responseText", { value: JSON.stringify(data) });
-            Object.defineProperty(this, "response", { value: JSON.stringify(data) });
+            data = scrubUserIdentity(url, data);
+            data = filterChatGptPayload(url, data, method);
+            const serialized = JSON.stringify(data);
+            Object.defineProperty(this, "responseText", { value: serialized, configurable: true });
+            Object.defineProperty(this, "response", { value: serialized, configurable: true });
           } catch (e) {
-            console.error("Error modifying XHR auth response:", e);
+            console.error("Error modifying XHR response:", e);
           }
         }
         if (originalOnReadyStateChange) {
@@ -97,4 +474,555 @@
     }
     return originalSend.apply(this, [body]);
   };
+
+  // --- 3. ChatGPT Project Isolation & Auto-Creation ---
+  function isAllowedChatGptPath(pathname) {
+    if (!state.projectIsolationEnabled) return true;
+    const allowedNorm = normalizeProjectId(state.allowedProjectId);
+    if (!allowedNorm) return false;
+    if (pathname.startsWith("/auth/")) return true;
+    if (pathname.startsWith("/g/")) {
+      return normalizeProjectId(pathname) === allowedNorm;
+    }
+    return false;
+  }
+
+  function enforceCurrentLocation() {
+    if (!isChatGptHost || !state.projectIsolationEnabled) return;
+    const allowedNorm = normalizeProjectId(state.allowedProjectId);
+    if (!allowedNorm || !state.allowedProjectUrl) return;
+
+    const path = window.location.pathname || "/";
+    if (!isAllowedChatGptPath(path)) {
+      window.location.replace(state.allowedProjectUrl);
+    }
+  }
+
+  // Guard SPA client-side routing via pushState / replaceState
+  if (isChatGptHost) {
+    const origPushState = history.pushState;
+    const origReplaceState = history.replaceState;
+
+    const resolveTargetUrl = (urlArg) => {
+      if (!urlArg) return null;
+      try {
+        return new URL(String(urlArg), window.location.origin);
+      } catch {
+        return null;
+      }
+    };
+
+    history.pushState = function (s, title, urlArg) {
+      const parsed = resolveTargetUrl(urlArg);
+      if (parsed && state.projectIsolationEnabled && state.allowedProjectId) {
+        if (!isAllowedChatGptPath(parsed.pathname)) {
+          if (state.allowedProjectUrl) {
+            return origPushState.call(this, s, title, new URL(state.allowedProjectUrl).pathname);
+          }
+        }
+      }
+      return origPushState.apply(this, arguments);
+    };
+
+    history.replaceState = function (s, title, urlArg) {
+      const parsed = resolveTargetUrl(urlArg);
+      if (parsed && state.projectIsolationEnabled && state.allowedProjectId) {
+        if (!isAllowedChatGptPath(parsed.pathname)) {
+          if (state.allowedProjectUrl) {
+            return origReplaceState.call(this, s, title, new URL(state.allowedProjectUrl).pathname);
+          }
+        }
+      }
+      return origReplaceState.apply(this, arguments);
+    };
+  }
+
+  function notifyProjectResolved(proj) {
+    const accountKey = proj.accountKey || state.detectedAccountKey || state.activeAccountKey || "default";
+    const resolved = {
+      accountKey,
+      projectId: proj.projectId,
+      projectUrl: proj.projectUrl,
+      projectName: proj.projectName || state.targetProjectName || "UBD-Workspace",
+    };
+    state.allowedProjectId = resolved.projectId;
+    state.allowedProjectUrl = resolved.projectUrl;
+    state.activeAccountKey = resolved.accountKey;
+    state.chatgptProjects = {
+      ...(state.chatgptProjects || {}),
+      [resolved.accountKey]: resolved,
+    };
+    state.setupDone = true;
+    state.setupRunning = false;
+    state.accountVerified = true;
+    try {
+      window.sessionStorage.setItem(
+        "__ubd_cfg",
+        JSON.stringify({
+          projectIsolationEnabled: state.projectIsolationEnabled,
+          projectId: resolved.projectId,
+          projectUrl: resolved.projectUrl,
+          accountKey: resolved.accountKey,
+          projectName: resolved.projectName,
+          chatgptProjects: state.chatgptProjects,
+          userId: state.userId,
+        })
+      );
+    } catch {}
+    window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_RESOLVED", { detail: resolved }));
+  }
+
+  function switchActiveAccountProject(nextProj, detectedKey) {
+    state.allowedProjectId = nextProj?.projectId || "";
+    state.allowedProjectUrl = nextProj?.projectUrl || "";
+    state.activeAccountKey = detectedKey || "default";
+    state.setupDone = Boolean(nextProj?.projectId);
+    state.setupRunning = false;
+    try {
+      window.sessionStorage.setItem(
+        "__ubd_cfg",
+        JSON.stringify({
+          projectIsolationEnabled: state.projectIsolationEnabled,
+          projectId: state.allowedProjectId,
+          projectUrl: state.allowedProjectUrl,
+          accountKey: state.activeAccountKey,
+          projectName: nextProj?.projectName || state.targetProjectName,
+          chatgptProjects: state.chatgptProjects,
+          userId: state.userId,
+        })
+      );
+    } catch {}
+    window.dispatchEvent(
+      new CustomEvent("UDDOKTABD_ACCOUNT_SWITCHED", {
+        detail: {
+          accountKey: state.activeAccountKey,
+          projectId: state.allowedProjectId,
+          projectUrl: state.allowedProjectUrl,
+          projectName: nextProj?.projectName || state.targetProjectName,
+        },
+      })
+    );
+  }
+
+  async function verifyProjectOnCurrentAccount(projectId) {
+    if (!projectId) return false;
+    try {
+      const rawId = extractRawProjectId(projectId);
+      const res = await originalFetch.call(window, `/backend-api/gizmos/${rawId}`, {
+        method: "GET",
+        credentials: "include",
+        __ubdInternal: true,
+      });
+      if (res.status === 404 || res.status === 403 || res.status === 400) {
+        return false;
+      }
+      return res.ok;
+    } catch {
+      return true;
+    }
+  }
+
+  let handlingAccountCheck = false;
+  async function handleDetectedAccount(rawAcctId) {
+    if (!isChatGptHost || !state.projectIsolationEnabled || !state.configLoaded) return;
+    const detectedKey = hashAccountIdentifier(rawAcctId);
+    if (!detectedKey) return;
+    state.detectedAccountKey = detectedKey;
+
+    if (state.accountVerified && state.activeAccountKey === detectedKey && state.allowedProjectId) {
+      return;
+    }
+    if (handlingAccountCheck) return;
+    handlingAccountCheck = true;
+
+    try {
+      const mapped = state.chatgptProjects?.[detectedKey];
+      if (mapped?.projectId) {
+        const stillExists = await verifyProjectOnCurrentAccount(mapped.projectId);
+        if (stillExists) {
+          state.accountVerified = true;
+          if (normalizeProjectId(state.allowedProjectId) !== normalizeProjectId(mapped.projectId)) {
+            switchActiveAccountProject(mapped, detectedKey);
+            enforceCurrentLocation();
+          } else {
+            state.activeAccountKey = detectedKey;
+          }
+          return;
+        }
+        // Mapped project was deleted -> clear and recreate
+        delete state.chatgptProjects[detectedKey];
+        window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: detectedKey } }));
+        switchActiveAccountProject(null, detectedKey);
+        await ensureUserProject();
+        return;
+      }
+
+      // If we currently have a legacy "default" project, verify if it belongs to this account
+      if (state.allowedProjectId && state.activeAccountKey === "default") {
+        const belongsToCurrent = await verifyProjectOnCurrentAccount(state.allowedProjectId);
+        if (belongsToCurrent) {
+          notifyProjectResolved({
+            accountKey: detectedKey,
+            projectId: state.allowedProjectId,
+            projectUrl: state.allowedProjectUrl || buildProjectUrl(state.allowedProjectId),
+            projectName: state.targetProjectName,
+          });
+          return;
+        }
+        window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: "default" } }));
+      }
+
+      // Active account changed (or no project for this account yet) -> clear old account project & initialize fresh one
+      if (state.allowedProjectId && state.activeAccountKey !== detectedKey) {
+        switchActiveAccountProject(null, detectedKey);
+      } else {
+        state.activeAccountKey = detectedKey;
+      }
+
+      state.accountVerified = true;
+      await ensureUserProject();
+    } finally {
+      handlingAccountCheck = false;
+    }
+  }
+
+  function extractProjectsFromSidebarJson(data) {
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.items)
+        ? data.items
+        : Array.isArray(data?.gizmos)
+          ? data.gizmos
+          : Array.isArray(data?.list)
+            ? data.list
+            : [];
+    const results = [];
+    for (const item of list) {
+      const gizmo = item?.gizmo || item?.resource?.gizmo || item;
+      const id = gizmo?.id || item?.id;
+      const name = gizmo?.display?.name || item?.display?.name || item?.name || "";
+      const shortUrl = gizmo?.short_url || item?.short_url || "";
+      if (typeof id === "string" && id.includes("g-p-")) {
+        results.push({
+          projectId: extractRawProjectId(id),
+          projectName: String(name || "").trim(),
+          projectUrl:
+            shortUrl && shortUrl.startsWith("/g/")
+              ? `https://chatgpt.com${shortUrl}`
+              : buildProjectUrl(id),
+        });
+      }
+    }
+    return results;
+  }
+
+  async function findOrCreateProjectViaUI(targetName) {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    const findExistingInDom = () => {
+      const links = document.querySelectorAll('a[href*="/g/g-p-"]');
+      for (const link of links) {
+        const txt = (link.textContent || "").trim();
+        const href = link.getAttribute("href") || "";
+        if (txt.toLowerCase() === targetName.toLowerCase() && href.includes("g-p-")) {
+          const pid = extractRawProjectId(href);
+          return {
+            projectId: pid,
+            projectUrl: `https://chatgpt.com${href.split("?")[0]}`,
+            projectName: targetName,
+          };
+        }
+      }
+      return null;
+    };
+
+    const domMatch = findExistingInDom();
+    if (domMatch) return domMatch;
+
+    const findNewProjectBtn = () => {
+      const explicit = document.querySelector(
+        '[data-testid="create-new-project-button"], [data-testid*="new-project"]'
+      );
+      if (explicit) return explicit;
+      const buttons = document.querySelectorAll("button, a, [role='button']");
+      for (const btn of buttons) {
+        const txt = (btn.textContent || "").trim().toLowerCase();
+        if (txt === "new project" || txt === "create project") return btn;
+      }
+      return null;
+    };
+
+    let newProjBtn = findNewProjectBtn();
+    for (let attempt = 0; attempt < 24 && !newProjBtn; attempt++) {
+      const domExisting = findExistingInDom();
+      if (domExisting) return domExisting;
+
+      const toggleBtn = document.querySelector(
+        '[data-testid="open-sidebar-button"], [aria-label*="Open sidebar" i], [aria-label*="Toggle sidebar" i]'
+      );
+      if (toggleBtn && attempt % 4 === 1) {
+        toggleBtn.click();
+      }
+      await sleep(500);
+      newProjBtn = findNewProjectBtn();
+    }
+
+    if (!newProjBtn) return null;
+
+    newProjBtn.click();
+    await sleep(300);
+
+    let input = null;
+    for (let i = 0; i < 15; i++) {
+      input = document.querySelector(
+        '[role="dialog"] input[type="text"], [role="dialog"] input:not([type="hidden"]), input[placeholder*="project" i]'
+      );
+      if (input) break;
+      await sleep(250);
+    }
+    if (!input) return null;
+
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (nativeSetter) {
+      nativeSetter.call(input, targetName);
+    } else {
+      input.value = targetName;
+    }
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(200);
+
+    const dialog = input.closest('[role="dialog"]') || document;
+    const submitBtn = Array.from(dialog.querySelectorAll("button")).find((b) => {
+      const t = (b.textContent || "").trim().toLowerCase();
+      return !b.disabled && (b.type === "submit" || t.includes("create"));
+    });
+    if (!submitBtn) return null;
+    submitBtn.click();
+
+    for (let i = 0; i < 24; i++) {
+      if (state.allowedProjectId) {
+        return {
+          projectId: state.allowedProjectId,
+          projectUrl: state.allowedProjectUrl,
+          projectName: targetName,
+        };
+      }
+      if (window.location.pathname.includes("/g/g-p-")) {
+        const pid = extractRawProjectId(window.location.pathname);
+        return {
+          projectId: pid,
+          projectUrl: `https://chatgpt.com${window.location.pathname}`,
+          projectName: targetName,
+        };
+      }
+      await sleep(250);
+    }
+
+    return null;
+  }
+
+  async function ensureUserProject() {
+    if (!isChatGptHost || !state.projectIsolationEnabled) return;
+    if (!state.configLoaded || state.setupRunning || state.setupDone) return;
+
+    if (state.allowedProjectId) {
+      state.setupDone = true;
+      enforceCurrentLocation();
+      return;
+    }
+
+    state.setupRunning = true;
+    try {
+      if (document.readyState === "loading") {
+        await new Promise((r) => document.addEventListener("DOMContentLoaded", r, { once: true }));
+      }
+
+      const sessionRes = await originalFetch
+        .call(window, "/api/auth/session", {
+          credentials: "include",
+          __ubdInternal: true,
+        })
+        .catch(() => null);
+
+      let sessionJson = null;
+      if (sessionRes && sessionRes.ok) {
+        sessionJson = await sessionRes.json().catch(() => null);
+      }
+
+      const accessToken = sessionJson?.accessToken || "";
+      if (!sessionJson?.user && !accessToken) {
+        state.setupRunning = false;
+        window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+        return;
+      }
+
+      const rawAcctId = sessionJson?.user?.id || sessionJson?.user?.email || "";
+      if (rawAcctId) {
+        const detectedKey = hashAccountIdentifier(rawAcctId);
+        state.detectedAccountKey = detectedKey;
+        state.activeAccountKey = detectedKey;
+        const mapped = state.chatgptProjects?.[detectedKey];
+        if (mapped?.projectId) {
+          const valid = await verifyProjectOnCurrentAccount(mapped.projectId);
+          if (valid) {
+            state.setupRunning = false;
+            switchActiveAccountProject(mapped, detectedKey);
+            enforceCurrentLocation();
+            return;
+          }
+          delete state.chatgptProjects[detectedKey];
+          window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: detectedKey } }));
+        }
+      }
+
+      const targetName = state.targetProjectName || "UBD-Workspace";
+      const headers = {
+        "Content-Type": "application/json",
+      };
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
+      }
+
+      // 1. Check existing projects via sidebar API
+      const sidebarRes = await originalFetch
+        .call(window, "/backend-api/gizmos/snorlax/sidebar?owned_only=true", {
+          method: "GET",
+          headers,
+          credentials: "include",
+          __ubdInternal: true,
+        })
+        .catch(() => null);
+
+      if (sidebarRes && sidebarRes.ok) {
+        const sidebarData = await sidebarRes.json().catch(() => null);
+        const projects = extractProjectsFromSidebarJson(sidebarData);
+        const match = projects.find(
+          (p) => p.projectName.toLowerCase() === targetName.toLowerCase()
+        );
+        if (match) {
+          notifyProjectResolved(match);
+          enforceCurrentLocation();
+          return;
+        }
+      }
+
+      // 2. Try creating project directly via API
+      const createRes = await originalFetch
+        .call(window, "/backend-api/gizmos", {
+          method: "POST",
+          headers,
+          credentials: "include",
+          body: JSON.stringify({
+            instructions: "",
+            display: {
+              name: targetName,
+              description: "",
+              prompt_starters: [],
+            },
+            tools: [],
+            files: [],
+            gizmo_type: "snorlax",
+          }),
+          __ubdInternal: true,
+        })
+        .catch(() => null);
+
+      if (createRes && createRes.ok) {
+        const createdJson = await createRes.json().catch(() => null);
+        const created = extractCreatedProjectFromResponse(createdJson);
+        if (created) {
+          notifyProjectResolved(created);
+          window.location.replace(created.projectUrl);
+          return;
+        }
+      }
+
+      // 3. Fallback: create via ChatGPT UI modal
+      const uiCreated = await findOrCreateProjectViaUI(targetName);
+      if (uiCreated) {
+        notifyProjectResolved(uiCreated);
+        if (!window.location.pathname.includes(normalizeProjectId(uiCreated.projectId))) {
+          window.location.replace(uiCreated.projectUrl);
+        }
+        return;
+      }
+
+      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_ERROR"));
+    } catch (err) {
+      console.error("[UddoktaBD] Failed to initialize user project:", err);
+      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_ERROR"));
+    } finally {
+      state.setupRunning = false;
+    }
+  }
+
+  window.addEventListener("UDDOKTABD_CONFIG_EVENT", (event) => {
+    const detail = event?.detail || {};
+    if (detail.userAgent) {
+      state.userAgent = detail.userAgent;
+      applyNavigatorUASpoof();
+    }
+    if (typeof detail.projectIsolationEnabled === "boolean") {
+      state.projectIsolationEnabled = detail.projectIsolationEnabled;
+    }
+    if (detail.userId) {
+      state.userId = detail.userId;
+    }
+    if (detail.chatgptProject) {
+      state.allowedProjectId = detail.chatgptProject.projectId || "";
+      state.allowedProjectUrl = detail.chatgptProject.projectUrl || "";
+      state.activeAccountKey = detail.chatgptProject.accountKey || "default";
+      state.targetProjectName = detail.chatgptProject.projectName || "UBD-Workspace";
+    }
+    if (detail.chatgptProjects && typeof detail.chatgptProjects === "object") {
+      state.chatgptProjects = detail.chatgptProjects;
+    }
+    state.configLoaded = true;
+
+    try {
+      window.sessionStorage.setItem("__ubd_ua", state.userAgent);
+      window.sessionStorage.setItem(
+        "__ubd_cfg",
+        JSON.stringify({
+          projectIsolationEnabled: state.projectIsolationEnabled,
+          projectId: state.allowedProjectId,
+          projectUrl: state.allowedProjectUrl,
+          accountKey: state.activeAccountKey,
+          projectName: state.targetProjectName,
+          chatgptProjects: state.chatgptProjects,
+          userId: state.userId,
+        })
+      );
+    } catch {}
+
+    if (isChatGptHost && state.projectIsolationEnabled) {
+      // Always verify account identity on the current page so switching ChatGPT accounts never uses an old account's project
+      originalFetch
+        .call(window, "/api/auth/session", { credentials: "include", __ubdInternal: true })
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((sess) => {
+          const rawAcctId = sess?.user?.id || sess?.user?.email || "";
+          if (rawAcctId) {
+            return handleDetectedAccount(rawAcctId);
+          }
+          if (state.allowedProjectId) {
+            enforceCurrentLocation();
+          } else {
+            return ensureUserProject();
+          }
+        })
+        .catch(() => {
+          if (state.allowedProjectId) enforceCurrentLocation();
+        });
+    }
+  });
+
+  if (isChatGptHost && state.configLoaded && state.projectIsolationEnabled) {
+    if (state.allowedProjectId) {
+      enforceCurrentLocation();
+    } else {
+      ensureUserProject();
+    }
+  }
 })();

@@ -97,6 +97,41 @@ const SettingSchema = new mongoose.Schema({
     type: String,
     default: "",
   },
+  // Extension User-Agent, ChatGPT Proxy & Isolation
+  extensionUserAgent: {
+    type: String,
+    default:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  },
+  chatgptProxyEnabled: {
+    type: Boolean,
+    default: false,
+  },
+  chatgptProxyScheme: {
+    type: String,
+    enum: ["http", "https"],
+    default: "http",
+  },
+  chatgptProxyHost: {
+    type: String,
+    default: "",
+  },
+  chatgptProxyPort: {
+    type: Number,
+    default: 0,
+  },
+  chatgptProxyUsername: {
+    type: String,
+    default: "",
+  },
+  chatgptProxyPassword: {
+    type: String,
+    default: "",
+  },
+  chatgptProjectIsolationEnabled: {
+    type: Boolean,
+    default: true,
+  },
   updatedAt: {
     type: Date,
     default: Date.now,
@@ -171,6 +206,23 @@ if (mongoose.models.Setting) {
   if (!schema.path('affiliateUrl')) {
     Object.assign(fieldsToAdd, {
       affiliateUrl: { type: String, default: "/affiliate-program" },
+    });
+  }
+
+  if (!schema.path('extensionUserAgent')) {
+    Object.assign(fieldsToAdd, {
+      extensionUserAgent: {
+        type: String,
+        default:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      },
+      chatgptProxyEnabled: { type: Boolean, default: false },
+      chatgptProxyScheme: { type: String, enum: ["http", "https"], default: "http" },
+      chatgptProxyHost: { type: String, default: "" },
+      chatgptProxyPort: { type: Number, default: 0 },
+      chatgptProxyUsername: { type: String, default: "" },
+      chatgptProxyPassword: { type: String, default: "" },
+      chatgptProjectIsolationEnabled: { type: Boolean, default: true },
     });
   }
 

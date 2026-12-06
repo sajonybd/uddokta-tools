@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 
 import Package from "@/models/Package";
+import ChatGptProject from "@/models/ChatGptProject";
 
 export async function GET(req: Request, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
@@ -33,7 +34,7 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
 
   await dbConnect();
   const body = await req.json();
-  const { price, interval, ...otherData } = body;
+  const { price, interval, resetChatGptProjects, ...otherData } = body;
   console.log("PATCH Tool:", params.id, "Body:", body);
 
   try {
@@ -45,6 +46,10 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
     console.log("Updated Tool:", tool);
     
     if (!tool) return NextResponse.json({ error: "Tool not found" }, { status: 404 });
+
+    if (resetChatGptProjects) {
+      await ChatGptProject.deleteMany({});
+    }
 
     // 2. Sync with Single-Tool Package only
     // Find a package that contains EXACTLY this tool and no others

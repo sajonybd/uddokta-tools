@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — UddoktaBD Premium Tools
 
-> Last Updated: 2026-06-06
+> Last Updated: 2026-12-06
 
 ## Store Listing
 
@@ -56,12 +56,21 @@ Every permission in `manifest.json` is justified below for CWS review:
 
 | Permission | Type | Justification |
 |------------|------|---------------|
-| `tabs` | permissions | Used to query and verify active tab domains to ensure session sync actions are only performed on authorized UddoktaBD dashboards and ChatGPT target pages. |
-| `cookies` | permissions | Required to safely read session authentication tokens from tools.uddoktabd.com and set/synchronize them on chatgpt.com. |
+| `tabs` | permissions | Used to query and verify active tab domains to ensure session sync actions are only performed on authorized UddoktaBD dashboards and supported tool pages. |
+| `cookies` | permissions | Required to safely read and apply session authentication tokens from tools.uddoktabd.com onto authorized tool domains. |
 | `scripting` | permissions | Used to inject helper scripts to verify page loads and handle secure communication between the dashboard and target pages. |
-| `webNavigation` | permissions | Used to monitor and intercept navigation changes on chatgpt.com to block access to logout flows and redirect users to the main page. |
-| `https://tools.uddoktabd.com/*` | host_permissions | Required to access dashboard cookies and listen for synchronization events triggered by the user. |
-| `https://*.chatgpt.com/*` | host_permissions | Required to write synchronization cookies to chatgpt.com and run blocker scripts to prevent user logout/plan changes. |
+| `webNavigation` | permissions | Used to monitor and intercept navigation changes on supported tool pages to block access to logout flows and keep users inside their isolated workspace. |
+| `storage` | permissions | Stores local device pairing ID, synced workspace configuration, and extension liveness state. |
+| `alarms` | permissions | Runs periodic session verification and security sync checks with the UddoktaBD dashboard. |
+| `management` | permissions | Detects and blocks incompatible cookie-exporting extensions to protect subscriber sessions. |
+| `declarativeNetRequest` | permissions | Applies the configured unified User-Agent request headers across supported tool domains to prevent session mismatch logouts. |
+| `browsingData` | permissions | Clears prior tool cookies and site storage before applying a fresh session or on user logout. |
+| `proxy` | permissions | Configures a scoped PAC proxy exclusively for ChatGPT/OpenAI domains when enabled by the administrator to prevent session logouts. |
+| `webRequest` | permissions | Supplies proxy authentication credentials when the ChatGPT proxy requests authentication. |
+| `webRequestAuthProvider` | permissions | Enables asynchronous proxy credential handling in Manifest V3 for authenticated ChatGPT proxies. |
+| `https://tools.uddoktabd.com/*` (`*://*.uddoktabd.com/*`) | host_permissions | Required to communicate with the dashboard and listen for synchronization events triggered by the user. |
+| `*://*.chatgpt.com/*`, `*://*.openai.com/*`, `*://*.oaistatic.com/*`, `*://*.oaiusercontent.com/*` | host_permissions | Required to write synchronization cookies, enforce unified headers/proxy auth, isolate per-user projects, and prevent user logout/plan changes on ChatGPT. |
+| `*://*.canva.com/*`, `*://*.grok.com/*`, `*://*.x.ai/*`, `*://*.grammarly.com/*`, `*://*.semrush.com/*`, `*://*.digitavision.com/*`, `*://*.toolsfrog.com/*`, `*://*.1clkaccess.store/*` | host_permissions | Required to apply dashboard-synced session layers, unified User-Agent headers, and logout protection on supported subscriber tools including Canva. |
 
 
 ## Privacy & Data Use
@@ -117,6 +126,7 @@ UddoktaBD
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 2.1.0 | 2026-12-06 | 1. Added `canva.com` host permission and session/logout protection. <br> 2. Added unified User-Agent enforcement across ChatGPT and all tools. <br> 3. Added dedicated ChatGPT PAC proxy support with username/password authentication. <br> 4. Added ChatGPT account/chat/project hiding and automatic per-user isolated Project creation and locking. | Ready |
 | 1.0.0 | 2026-06-06 | Initial store resubmission draft. <br> 1. Updated all extension icons to valid PNG files to fix rendering issues. <br> 2. Configured website privacy policy URL. <br> 3. Implemented secure workspace UI controls (hiding settings, upgrades, and logout interfaces on target tool pages) and custom branding injection. | Draft |
 
 

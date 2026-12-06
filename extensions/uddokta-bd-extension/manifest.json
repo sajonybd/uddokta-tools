@@ -4,7 +4,7 @@
   "manifest_version": 3,
   "name": "UddoktaBD Premium Tools",
   "description": "Securely synchronizes ChatGPT session layers directly from the UddoktaBD user dashboard.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "permissions": [
     "cookies",
     "scripting",
@@ -14,12 +14,18 @@
     "management",
     "declarativeNetRequest",
     "browsingData",
-    "tabs"
+    "tabs",
+    "proxy",
+    "webRequest",
+    "webRequestAuthProvider"
   ],
   "host_permissions": [
     "http://localhost/*",
     "*://*.chatgpt.com/*",
     "*://*.openai.com/*",
+    "*://*.oaistatic.com/*",
+    "*://*.oaiusercontent.com/*",
+    "*://*.canva.com/*",
     "*://*.grok.com/*",
     "*://*.x.ai/*",
     "*://*.grammarly.com/*",
@@ -46,6 +52,7 @@
     {
       "matches": [
         "https://*.chatgpt.com/*",
+        "https://*.canva.com/*",
         "https://*.grok.com/*",
         "https://*.grammarly.com/*",
         "https://*.digitavision.com/*",
@@ -61,6 +68,7 @@
     {
       "matches": [
         "https://*.chatgpt.com/*",
+        "https://*.canva.com/*",
         "https://*.grok.com/*",
         "https://*.grammarly.com/*",
         "https://*.digitavision.com/*",

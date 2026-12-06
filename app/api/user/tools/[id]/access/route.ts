@@ -6,6 +6,7 @@ import Tool from "@/models/Tool";
 import Package from "@/models/Package";
 import Subscription from "@/models/Subscription";
 import User from "@/models/User";
+import { getExtensionConfigForUser } from "@/lib/extension-config";
 
 export const dynamic = "force-dynamic";
 
@@ -93,6 +94,12 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     }
   }
 
+  const extensionConfig = await getExtensionConfigForUser({
+    userId: String(dbUser?._id || user.id || user._id),
+    customId: dbUser?.customId ?? null,
+    includeProxy: true,
+  });
+
   return NextResponse.json(
     {
       toolId: tool._id,
@@ -100,6 +107,7 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
       targetUrl: tool.url,
       loginMethod: tool.loginMethod || "none",
       loginData,
+      extensionConfig,
     },
     {
       headers: {

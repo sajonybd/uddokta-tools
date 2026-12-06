@@ -33,6 +33,20 @@ export async function PUT(req: Request) {
     await checkAdmin();
     const data = await req.json();
 
+    if (typeof data.chatgptProxyPort !== "undefined") {
+      const parsedPort = parseInt(String(data.chatgptProxyPort), 10);
+      data.chatgptProxyPort = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 0;
+    }
+    if (typeof data.chatgptProxyHost === "string") {
+      data.chatgptProxyHost = data.chatgptProxyHost.trim();
+    }
+    if (typeof data.chatgptProxyScheme === "string") {
+      data.chatgptProxyScheme = data.chatgptProxyScheme === "https" ? "https" : "http";
+    }
+    if (typeof data.extensionUserAgent === "string") {
+      data.extensionUserAgent = data.extensionUserAgent.trim();
+    }
+
     let setting = await Setting.findOne({});
     if (!setting) {
       setting = new Setting(data);

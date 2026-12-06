@@ -33,6 +33,7 @@ export default function EditToolPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [loginMethod, setLoginMethod] = useState<string>("none");
   const [loginDataText, setLoginDataText] = useState<string>("");
+  const [resetChatGptProjects, setResetChatGptProjects] = useState<boolean>(false);
 
   useEffect(() => {
     if (!id) return;
@@ -93,6 +94,9 @@ export default function EditToolPage() {
       loginMethod === "cookies" || loginMethod === "localstorage" || loginMethod === "indexeddb"
         ? JSON.parse(loginDataText)
         : null;
+    if (resetChatGptProjects) {
+      data.resetChatGptProjects = true;
+    }
 
     try {
       const res = await fetch(`/api/tools/${id}`, {
@@ -279,6 +283,23 @@ export default function EditToolPage() {
             <p className="text-xs text-muted-foreground">
               Provide valid JSON. This will be applied by the browser extension before launching the tool.
             </p>
+            {((tool?.name || "").toLowerCase().includes("chatgpt") ||
+              (tool?.url || "").toLowerCase().includes("chatgpt.com")) && (
+              <label className="flex items-start gap-2.5 rounded-md border p-3 text-sm cursor-pointer bg-muted/30">
+                <input
+                  type="checkbox"
+                  className="mt-1 h-4 w-4"
+                  checked={resetChatGptProjects}
+                  onChange={(e) => setResetChatGptProjects(e.target.checked)}
+                />
+                <span>
+                  <span className="font-medium block">Switched to a different ChatGPT account</span>
+                  <span className="text-xs text-muted-foreground">
+                    Clears previously saved user project mappings so subscribers won&apos;t be redirected to the old account&apos;s inaccessible project URLs.
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
         )}
 
