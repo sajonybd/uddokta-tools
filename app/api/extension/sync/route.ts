@@ -113,6 +113,7 @@ export async function POST(req: Request) {
       userId: String(user._id),
       customId: user.customId ?? null,
       includeProxy: hasActiveSub && device.status === "ACTIVE",
+      isAdmin: user.role === "admin",
     });
 
     return NextResponse.json({ status: "ok", extensionConfig });

@@ -8,6 +8,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const uaStatusEl = document.getElementById('ua-status');
   const testSyncBtn = document.getElementById('test-sync-btn');
   const proxyTestResultEl = document.getElementById('proxy-test-result');
+  const adminCardEl = document.getElementById('admin-tools-card');
+  const copyCookiesBtn = document.getElementById('copy-cookies-btn');
+  const clearTabBtn = document.getElementById('clear-tab-btn');
+  const adminCookieResultEl = document.getElementById('admin-cookie-result');
 
   // Dynamically display version from manifest.json
   if (versionEl && chrome.runtime?.getManifest) {
@@ -57,6 +61,9 @@ document.addEventListener('DOMContentLoaded', () => {
       uaStatusEl.textContent = formatShortUA(res.userAgent);
       uaStatusEl.title = res.userAgent || '';
     }
+    if (adminCardEl) {
+      adminCardEl.style.display = res.isAdmin ? 'flex' : 'none';
+    }
   }
 
   function loadStatus() {
@@ -101,6 +108,56 @@ document.addEventListener('DOMContentLoaded', () => {
           } else {
             proxyTestResultEl.className = 'proxy-test-result visible';
             proxyTestResultEl.textContent = res.synced ? 'Synced successfully.' : 'Log in on dashboard to sync.';
+          }
+        }
+      });
+    });
+  }
+
+  if (copyCookiesBtn) {
+    copyCookiesBtn.addEventListener('click', () => {
+      copyCookiesBtn.disabled = true;
+      copyCookiesBtn.textContent = 'Exporting...';
+      chrome.runtime.sendMessage({ type: 'ADMIN_EXPORT_TAB_COOKIES' }, async (res) => {
+        copyCookiesBtn.disabled = false;
+        copyCookiesBtn.textContent = 'Copy Active Tab Cookies JSON';
+        if (chrome.runtime.lastError || !res?.ok) {
+          if (adminCookieResultEl) {
+            adminCookieResultEl.className = 'proxy-test-result visible err';
+            adminCookieResultEl.textContent = res?.error || 'Failed to export cookies.';
+          }
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(res.json);
+          if (adminCookieResultEl) {
+            adminCookieResultEl.className = 'proxy-test-result visible ok';
+            adminCookieResultEl.textContent = `Copied ${res.count} cookies for ${res.domain} to clipboard!`;
+          }
+        } catch {
+          if (adminCookieResultEl) {
+            adminCookieResultEl.className = 'proxy-test-result visible err';
+            adminCookieResultEl.textContent = 'Clipboard write failed. Check browser focus.';
+          }
+        }
+      });
+    });
+  }
+
+  if (clearTabBtn) {
+    clearTabBtn.addEventListener('click', () => {
+      clearTabBtn.disabled = true;
+      clearTabBtn.textContent = 'Clearing...';
+      chrome.runtime.sendMessage({ type: 'ADMIN_CLEAR_TAB_SESSION' }, (res) => {
+        clearTabBtn.disabled = false;
+        clearTabBtn.textContent = 'Fresh Login (Clear Tab Cookies)';
+        if (adminCookieResultEl) {
+          if (chrome.runtime.lastError || !res?.ok) {
+            adminCookieResultEl.className = 'proxy-test-result visible err';
+            adminCookieResultEl.textContent = res?.error || 'Failed to clear tab session.';
+          } else {
+            adminCookieResultEl.className = 'proxy-test-result visible ok';
+            adminCookieResultEl.textContent = 'Cleared tab cookies (proxy & UA kept active). Log in now!';
           }
         }
       });

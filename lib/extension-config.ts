@@ -52,11 +52,13 @@ export async function getExtensionConfigForUser({
   customId,
   includeProxy = true,
   accountKey,
+  isAdmin = false,
 }: {
   userId: string;
   customId?: number | null;
   includeProxy?: boolean;
   accountKey?: string;
+  isAdmin?: boolean;
 }) {
   const [setting, userProjects] = await Promise.all([
     Setting.findOne({}).lean(),
@@ -90,6 +92,7 @@ export async function getExtensionConfigForUser({
   const proxyEnabled = Boolean(s?.chatgptProxyEnabled && proxyHost && proxyPort > 0 && proxyPort <= 65535);
 
   return {
+    isAdmin: Boolean(isAdmin),
     minExtensionVersion:
       typeof s?.minExtensionVersion === "string" && s.minExtensionVersion.trim().length > 0
         ? s.minExtensionVersion.trim()

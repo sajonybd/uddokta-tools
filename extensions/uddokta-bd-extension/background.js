@@ -93,6 +93,10 @@ async function setCookies(targetUrl, cookieData) {
     let cookiePath = cookie.path || "/";
     let cookieSecure = !!cookie.secure;
 
+    if (cookie.hostOnly) {
+      cookieDomain = undefined;
+    }
+
     if (cookie.name.startsWith("__Host-")) {
       cookieDomain = undefined;
       cookiePath = "/";
@@ -605,6 +609,10 @@ async function applyAndSaveExtensionConfig(incomingConfig) {
       : null;
 
   const merged = {
+    isAdmin:
+      typeof incomingConfig?.isAdmin === "boolean"
+        ? incomingConfig.isAdmin
+        : Boolean(existing.isAdmin),
     userAgent:
       typeof incomingConfig?.userAgent === "string" && incomingConfig.userAgent.trim()
         ? incomingConfig.userAgent.trim()
@@ -1019,6 +1027,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         sendResponse({
           ok: true,
+          isAdmin: Boolean(config?.isAdmin),
           synced: Boolean(storage.uddoktabd_user_id && storage.uddoktabd_last_sync),
           userId: storage.uddoktabd_user_id || null,
           lastSyncAt: storage.uddoktabd_last_sync || null,
@@ -1066,6 +1075,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         sendResponse({
           ok: true,
+          isAdmin: Boolean(config?.isAdmin),
           synced: Boolean(storage.uddoktabd_user_id && storage.uddoktabd_last_sync),
           syncStatus: storage.uddoktabd_sync_status || "not_synced",
           lastSyncAt: storage.uddoktabd_last_sync || null,
@@ -1078,6 +1088,90 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       } catch (e) {
         sendResponse({ ok: false, error: e?.message || "Sync test failed" });
+      }
+    })();
+    return true;
+  } else if (message.type === "ADMIN_EXPORT_TAB_COOKIES") {
+    (async () => {
+      try {
+        const config = await getStoredExtensionConfig();
+        if (!config?.isAdmin) {
+          sendResponse({ ok: false, error: "Admin session required." });
+          return;
+        }
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.url || !tab.url.startsWith("http")) {
+          sendResponse({ ok: false, error: "Open a tool website tab first (e.g. chatgpt.com)." });
+          return;
+        }
+        const parsed = new URL(tab.url);
+        const parts = parsed.hostname.split(".");
+        const baseDomain = parts.length >= 2 ? parts.slice(-2).join(".") : parsed.hostname;
+        const domainsToFetch =
+          baseDomain === "chatgpt.com" || baseDomain === "openai.com"
+            ? ["chatgpt.com", "openai.com"]
+            : [baseDomain];
+
+        const buckets = await Promise.all(
+          domainsToFetch.map((d) => chrome.cookies.getAll({ domain: d }))
+        );
+        const dedup = new Map();
+        for (const c of buckets.flat()) {
+          const key = `${c.storeId || ""}|${c.domain}|${c.path}|${c.name}`;
+          if (!dedup.has(key)) dedup.set(key, c);
+        }
+
+        const formatted = Array.from(dedup.values()).map((c) => ({
+          domain: c.domain,
+          expirationDate: c.expirationDate,
+          hostOnly: Boolean(c.hostOnly),
+          httpOnly: Boolean(c.httpOnly),
+          name: c.name,
+          path: c.path,
+          sameSite: c.sameSite,
+          secure: Boolean(c.secure),
+          session: Boolean(c.session),
+          storeId: c.storeId ?? null,
+          value: c.value,
+        }));
+
+        sendResponse({
+          ok: true,
+          domain: baseDomain,
+          count: formatted.length,
+          json: JSON.stringify(formatted, null, 2),
+        });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Failed to export cookies" });
+      }
+    })();
+    return true;
+  } else if (message.type === "ADMIN_CLEAR_TAB_SESSION") {
+    (async () => {
+      try {
+        const config = await getStoredExtensionConfig();
+        if (!config?.isAdmin) {
+          sendResponse({ ok: false, error: "Admin session required." });
+          return;
+        }
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.url || !tab.url.startsWith("http")) {
+          sendResponse({ ok: false, error: "Open a tool website tab first." });
+          return;
+        }
+        if (urlMatchesDomain(tab.url, ["uddoktabd.com"]) || tab.url.includes("localhost")) {
+          sendResponse({ ok: false, error: "Cannot clear dashboard tab session here." });
+          return;
+        }
+        try {
+          await clearSiteDataForTarget(tab.url);
+        } catch {
+          await clearCookiesForTarget(tab.url);
+        }
+        await chrome.tabs.reload(tab.id);
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Failed to clear tab session" });
       }
     })();
     return true;
