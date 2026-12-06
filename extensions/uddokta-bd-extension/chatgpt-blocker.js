@@ -8,9 +8,23 @@
 
   let currentConfig = null;
   let allowedNorm = "";
+  let allowedNorms = [];
+  let allowedChatIds = [];
   let allowedProjectUrl = "";
   let isolationEnabled = isChatGptHost;
   let shieldEl = null;
+
+  function getNewChatTargetUrl() {
+    const p = window.location.pathname || "";
+    const curMatch = p.match(/^\/g\/([^/]+)/i);
+    if (curMatch) {
+      const curNorm = normalizeProjectId(curMatch[1]);
+      if (curNorm && allowedNorms.includes(curNorm)) {
+        return `https://chatgpt.com/g/${curMatch[1]}/project`;
+      }
+    }
+    return allowedProjectUrl || "";
+  }
 
   function normalizeProjectId(val) {
     if (!val || typeof val !== "string") return "";
@@ -52,18 +66,14 @@
       [role="menuitem"]:has([data-testid*="settings"]),
       [role="menuitem"]:has([data-testid*="plan"]),
       ${isChatGptHost ? `
-      /* Hide ChatGPT shared chats, projects, search, library, GPTs */
-      a[href^="/c/"],
+      /* Hide ChatGPT search, library, GPTs (keep user's own chats & projects visible) */
       a[href="/gpts"],
       a[href^="/gpts/"],
       a[href^="/library"],
       a[href^="/images"],
       a[href^="/codex"],
       a[href^="/sora"],
-      #history,
       [data-testid="search-chats-button"],
-      [data-testid*="history-item"],
-      nav [aria-label="Chat history"],
       ` : ""}
       .uddoktabd-blocked-element {
         display: none !important;
@@ -89,16 +99,21 @@
       projectStyleEl.textContent = "";
       return;
     }
-    if (allowedNorm) {
+    const norms = Array.from(new Set([allowedNorm, ...allowedNorms].filter(Boolean)));
+    const projNotSelectors = norms.map((n) => `:not([href*="${n}"])`).join("");
+    const chatNotSelectors = allowedChatIds
+      .filter((id) => /^[a-zA-Z0-9_-]+$/.test(id))
+      .map((id) => `:not([href*="${id}"])`)
+      .join("");
+
+    if (norms.length > 0) {
       projectStyleEl.textContent = `
-        a[href^="/g/"]:not([href*="${allowedNorm}"]) {
+        a[href^="/g/"]${projNotSelectors} {
           display: none !important;
           visibility: hidden !important;
           pointer-events: none !important;
         }
-        [data-testid="create-new-project-button"],
-        [data-testid*="new-project"],
-        [aria-label*="New project" i] {
+        a[href^="/c/"]${chatNotSelectors} {
           display: none !important;
           visibility: hidden !important;
           pointer-events: none !important;
@@ -106,7 +121,8 @@
       `;
     } else {
       projectStyleEl.textContent = `
-        a[href^="/g/"] {
+        a[href^="/g/"],
+        a[href^="/c/"] {
           display: none !important;
         }
       `;
@@ -141,9 +157,17 @@
 
   function isOnAllowedProjectPage() {
     if (!isChatGptHost || !isolationEnabled) return true;
-    if (!allowedNorm) return false;
+    const norms = Array.from(new Set([allowedNorm, ...allowedNorms].filter(Boolean)));
+    if (!norms.length) return false;
     const p = (window.location.pathname || "").toLowerCase();
-    return p.startsWith("/g/") && p.includes(allowedNorm);
+    if (p.startsWith("/g/")) {
+      return norms.some((n) => p.includes(n));
+    }
+    if (p.startsWith("/c/")) {
+      const cid = p.slice(3).split("/")[0];
+      return Boolean(cid && allowedChatIds.includes(cid));
+    }
+    return false;
   }
 
   if (isChatGptHost && !window.location.pathname.startsWith("/auth/")) {
@@ -166,8 +190,17 @@
     if (currentConfig.chatgptProject?.projectId) {
       allowedNorm = normalizeProjectId(currentConfig.chatgptProject.projectId);
       allowedProjectUrl = currentConfig.chatgptProject.projectUrl || "";
+      const rawIds = Array.isArray(currentConfig.chatgptProject.projectIds)
+        ? currentConfig.chatgptProject.projectIds
+        : [currentConfig.chatgptProject.projectId];
+      allowedNorms = Array.from(new Set(rawIds.map(normalizeProjectId).filter(Boolean)));
+      allowedChatIds = Array.isArray(currentConfig.chatgptProject.chatIds)
+        ? currentConfig.chatgptProject.chatIds
+        : [];
     } else {
       allowedNorm = "";
+      allowedNorms = [];
+      allowedChatIds = [];
       allowedProjectUrl = "";
     }
 
@@ -206,15 +239,21 @@
     if (!proj?.projectId || !proj?.projectUrl) return;
     allowedNorm = normalizeProjectId(proj.projectId);
     allowedProjectUrl = proj.projectUrl;
+    const rawIds = Array.isArray(proj.projectIds) ? proj.projectIds : [proj.projectId];
+    allowedNorms = Array.from(new Set([...allowedNorms, ...rawIds.map(normalizeProjectId)].filter(Boolean)));
+    if (Array.isArray(proj.chatIds)) {
+      allowedChatIds = Array.from(new Set([...allowedChatIds, ...proj.chatIds]));
+    }
     updateProjectStyle();
 
     try {
       chrome.runtime.sendMessage({
         type: "SAVE_CHATGPT_PROJECT",
         accountKey: proj.accountKey || currentConfig?.chatgptProject?.accountKey || "default",
-        projectId: proj.projectId,
-        projectUrl: proj.projectUrl,
-        projectName: proj.projectName || currentConfig?.chatgptProject?.projectName || "UBD-Workspace",
+        projectId: proj.newProjectId || proj.projectId,
+        projectUrl: proj.newProjectUrl || proj.projectUrl,
+        projectName: proj.newProjectName || proj.projectName || currentConfig?.chatgptProject?.projectName || "UBD-Workspace",
+        addOnly: Boolean(proj.addOnly),
       });
     } catch {}
 
@@ -223,13 +262,31 @@
     }
   });
 
+  window.addEventListener("UDDOKTABD_VISIBLE_CHATS", (event) => {
+    const ids = event?.detail?.chatIds;
+    if (!Array.isArray(ids) || !ids.length) return;
+    let changed = false;
+    for (const id of ids) {
+      if (id && !allowedChatIds.includes(id)) {
+        allowedChatIds.push(id);
+        changed = true;
+      }
+    }
+    if (changed) updateProjectStyle();
+  });
+
   window.addEventListener("UDDOKTABD_ACCOUNT_SWITCHED", (event) => {
     const info = event?.detail || {};
     if (info.projectId) {
       allowedNorm = normalizeProjectId(info.projectId);
       allowedProjectUrl = info.projectUrl || "";
+      const rawIds = Array.isArray(info.projectIds) ? info.projectIds : [info.projectId];
+      allowedNorms = Array.from(new Set(rawIds.map(normalizeProjectId).filter(Boolean)));
+      allowedChatIds = Array.isArray(info.chatIds) ? info.chatIds : [];
     } else {
       allowedNorm = "";
+      allowedNorms = [];
+      allowedChatIds = [];
       allowedProjectUrl = "";
       showWorkspaceShield("Switching to your workspace on this ChatGPT account...");
     }
@@ -238,6 +295,8 @@
         accountKey: info.accountKey || "default",
         projectId: info.projectId || null,
         projectUrl: info.projectUrl || null,
+        projectIds: info.projectIds || [],
+        chatIds: info.chatIds || [],
         projectName: info.projectName || currentConfig?.chatgptProject?.projectName || "UBD-Workspace",
       };
     }
@@ -250,6 +309,8 @@
   window.addEventListener("UDDOKTABD_PROJECT_STALE", (event) => {
     const staleKey = event?.detail?.accountKey || currentConfig?.chatgptProject?.accountKey || "default";
     allowedNorm = "";
+    allowedNorms = [];
+    allowedChatIds = [];
     allowedProjectUrl = "";
     updateProjectStyle();
     showWorkspaceShield("Refreshing your private workspace...");
@@ -376,27 +437,36 @@
       }
 
       if (isChatGptHost && isolationEnabled) {
-        // Rewire "New chat" / home links to user's own project
-        if ((href === "/" || href === "/?model=") && allowedProjectUrl) {
-          if (!link.dataset.ubdNewChatBound) {
+        // Rewire "New chat" / home links to start a fresh chat inside user's active/primary project
+        if (href === "/" || href === "/?model=") {
+          const targetNewChat = getNewChatTargetUrl();
+          if (targetNewChat && !link.dataset.ubdNewChatBound) {
             link.dataset.ubdNewChatBound = "1";
-            link.setAttribute("href", allowedProjectUrl);
+            link.setAttribute("href", targetNewChat);
             link.addEventListener(
               "click",
               (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                window.location.assign(allowedProjectUrl);
+                window.location.assign(getNewChatTargetUrl() || targetNewChat);
               },
               true
             );
           }
         } else if (href.startsWith("/c/")) {
+          const cid = href.slice(3).split(/[/?#]/)[0];
           const row = link.closest("li") || link;
-          row.classList.add("uddoktabd-blocked-element");
+          if (cid && allowedChatIds.includes(cid)) {
+            row.classList.remove("uddoktabd-blocked-element");
+          } else {
+            row.classList.add("uddoktabd-blocked-element");
+          }
         } else if (href.startsWith("/g/")) {
-          if (!allowedNorm || !href.toLowerCase().includes(allowedNorm)) {
-            const row = link.closest("li") || link;
+          const linkNorm = normalizeProjectId(href);
+          const row = link.closest("li") || link;
+          if (linkNorm && allowedNorms.includes(linkNorm)) {
+            row.classList.remove("uddoktabd-blocked-element");
+          } else {
             row.classList.add("uddoktabd-blocked-element");
           }
         } else if (
@@ -415,17 +485,18 @@
 
     if (isCanvaHost) return;
 
-    // ChatGPT-specific sidebar button & section hiding
+    // ChatGPT-specific sidebar button & section hiding (keep New Chat and New Project accessible!)
     if (isChatGptHost && isolationEnabled) {
       const newChatBtn = document.querySelector('[data-testid="create-new-chat-button"]');
-      if (newChatBtn && allowedProjectUrl && !newChatBtn.dataset.ubdNewChatBound) {
+      const targetNewChat = getNewChatTargetUrl();
+      if (newChatBtn && targetNewChat && !newChatBtn.dataset.ubdNewChatBound) {
         newChatBtn.dataset.ubdNewChatBound = "1";
         newChatBtn.addEventListener(
           "click",
           (e) => {
             e.preventDefault();
             e.stopPropagation();
-            window.location.assign(allowedProjectUrl);
+            window.location.assign(getNewChatTargetUrl() || targetNewChat);
           },
           true
         );
@@ -440,8 +511,7 @@
           txt === "gpts" ||
           txt === "explore gpts" ||
           txt === "codex" ||
-          txt === "sora" ||
-          (allowedNorm && (txt === "new project" || txt === "create project"))
+          txt === "sora"
         ) {
           btn.classList.add("uddoktabd-blocked-element");
         }

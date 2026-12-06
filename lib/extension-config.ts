@@ -70,16 +70,31 @@ export async function getExtensionConfigForUser({
 
   const chatgptProjects: Record<
     string,
-    { accountKey: string; projectId: string; projectUrl: string; projectName: string }
+    {
+      accountKey: string;
+      projectId: string;
+      projectUrl: string;
+      projectName: string;
+      projectIds: string[];
+      chatIds: string[];
+    }
   > = {};
 
   for (const p of userProjects as any[]) {
     if (!p?.accountKey || !p?.projectId) continue;
+    const mergedProjectIds: string[] = Array.from(
+      new Set([p.projectId, ...(Array.isArray(p.projectIds) ? p.projectIds : [])].filter((v: unknown): v is string => typeof v === "string" && v.length > 0))
+    );
+    const mergedChatIds: string[] = Array.from(
+      new Set((Array.isArray(p.chatIds) ? p.chatIds : []).filter((v: unknown): v is string => typeof v === "string" && v.length > 0))
+    );
     chatgptProjects[p.accountKey] = {
       accountKey: p.accountKey,
       projectId: p.projectId,
       projectUrl: p.projectUrl,
       projectName: p.projectName || desiredProjectName,
+      projectIds: mergedProjectIds,
+      chatIds: mergedChatIds,
     };
   }
 
@@ -117,6 +132,8 @@ export async function getExtensionConfigForUser({
       projectId: preferredProj?.projectId || null,
       projectUrl: preferredProj?.projectUrl || null,
       projectName: preferredProj?.projectName || desiredProjectName,
+      projectIds: preferredProj?.projectIds || [],
+      chatIds: preferredProj?.chatIds || [],
     },
     chatgptProjects,
   };

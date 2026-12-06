@@ -7,6 +7,8 @@ export interface IChatGptProject extends Document {
   projectId: string;
   projectUrl: string;
   projectName: string;
+  projectIds: string[];
+  chatIds: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -18,11 +20,23 @@ const ChatGptProjectSchema = new Schema<IChatGptProject>({
   projectId: { type: String, required: true },
   projectUrl: { type: String, required: true },
   projectName: { type: String, required: true },
+  projectIds: { type: [String], default: [] },
+  chatIds: { type: [String], default: [] },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 });
 
 ChatGptProjectSchema.index({ userId: 1, accountKey: 1 }, { unique: true });
+
+if (mongoose.models.ChatGptProject) {
+  const schema = mongoose.models.ChatGptProject.schema;
+  if (!schema.path("projectIds")) {
+    schema.add({
+      projectIds: { type: [String], default: [] },
+      chatIds: { type: [String], default: [] },
+    });
+  }
+}
 
 export default mongoose.models.ChatGptProject ||
   mongoose.model<IChatGptProject>("ChatGptProject", ChatGptProjectSchema);

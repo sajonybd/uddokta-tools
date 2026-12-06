@@ -594,7 +594,14 @@ async function getStoredExtensionConfig() {
       userAgent: DEFAULT_USER_AGENT,
       projectIsolationEnabled: true,
       proxy: { enabled: false },
-      chatgptProject: { accountKey: "default", projectId: null, projectUrl: null, projectName: null },
+      chatgptProject: {
+        accountKey: "default",
+        projectId: null,
+        projectUrl: null,
+        projectName: null,
+        projectIds: [],
+        chatIds: [],
+      },
       chatgptProjects: {},
     }
   );
@@ -628,6 +635,14 @@ async function applyAndSaveExtensionConfig(incomingConfig) {
           projectId: incomingConfig.chatgptProject.projectId ?? null,
           projectUrl: incomingConfig.chatgptProject.projectUrl ?? null,
           projectName: incomingConfig.chatgptProject.projectName ?? existing.chatgptProject?.projectName ?? null,
+          projectIds: Array.isArray(incomingConfig.chatgptProject.projectIds)
+            ? incomingConfig.chatgptProject.projectIds
+            : incomingConfig.chatgptProject.projectId
+              ? [incomingConfig.chatgptProject.projectId]
+              : [],
+          chatIds: Array.isArray(incomingConfig.chatgptProject.chatIds)
+            ? incomingConfig.chatgptProject.chatIds
+            : [],
         }
       : existing.chatgptProject,
     chatgptProjects: incomingProjects !== null ? incomingProjects : existing.chatgptProjects || {},
@@ -1189,11 +1204,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]);
         const currentUserId = storage.uddoktabd_user_id;
         const existingConfig = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+        const acctKey = message.accountKey || existingConfig?.chatgptProject?.accountKey || "default";
+        const prevEntry = existingConfig?.chatgptProjects?.[acctKey] || existingConfig?.chatgptProject || {};
+        const mergedIds = Array.from(
+          new Set([
+            ...(Array.isArray(prevEntry?.projectIds) ? prevEntry.projectIds : []),
+            prevEntry?.projectId,
+            message.projectId,
+          ].filter(Boolean))
+        );
+        const primaryId = message.addOnly && prevEntry?.projectId ? prevEntry.projectId : message.projectId;
+        const primaryUrl = message.addOnly && prevEntry?.projectUrl ? prevEntry.projectUrl : message.projectUrl;
         const updatedProject = {
-          accountKey: message.accountKey || existingConfig?.chatgptProject?.accountKey || "default",
-          projectId: message.projectId,
-          projectUrl: message.projectUrl,
-          projectName: message.projectName || existingConfig?.chatgptProject?.projectName || "UBD-Workspace",
+          accountKey: acctKey,
+          projectId: primaryId,
+          projectUrl: primaryUrl,
+          projectName:
+            (message.addOnly && prevEntry?.projectName) ||
+            message.projectName ||
+            existingConfig?.chatgptProject?.projectName ||
+            "UBD-Workspace",
+          projectIds: mergedIds,
+          chatIds: Array.isArray(prevEntry?.chatIds) ? prevEntry.chatIds : [],
         };
         const updatedProjectsMap = {
           ...(existingConfig?.chatgptProjects || {}),
@@ -1214,13 +1246,63 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               uid: currentUserId,
               deviceId: currentDeviceId,
               version: chrome.runtime.getManifest().version,
-              ...updatedProject,
+              accountKey: acctKey,
+              projectId: message.projectId,
+              projectUrl: message.projectUrl,
+              projectName: message.projectName || updatedProject.projectName,
+              addOnly: Boolean(message.addOnly),
             }),
           });
         }
         sendResponse({ ok: true, chatgptProject: updatedProject });
       } catch (e) {
         sendResponse({ ok: false, error: e?.message || "Failed to save ChatGPT project" });
+      }
+    })();
+    return true;
+  } else if (message.type === "SAVE_CHATGPT_CHAT") {
+    (async () => {
+      try {
+        if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
+        const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+        const currentUserId = storage.uddoktabd_user_id;
+        const existingConfig = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+        const acctKey = message.accountKey || existingConfig?.chatgptProject?.accountKey || "default";
+        const prevEntry = existingConfig?.chatgptProjects?.[acctKey] || existingConfig?.chatgptProject || {};
+        const mergedChatIds = Array.from(
+          new Set([...(Array.isArray(prevEntry?.chatIds) ? prevEntry.chatIds : []), message.chatId].filter(Boolean))
+        );
+        const updatedProject = {
+          ...prevEntry,
+          accountKey: acctKey,
+          chatIds: mergedChatIds,
+        };
+        await chrome.storage.local.set({
+          uddoktabd_extension_config: {
+            ...existingConfig,
+            chatgptProject: updatedProject,
+            chatgptProjects: {
+              ...(existingConfig?.chatgptProjects || {}),
+              [acctKey]: updatedProject,
+            },
+          },
+        });
+        if (currentUserId && message.chatId) {
+          await fetch(`${BACKEND_URL}/api/extension/chatgpt-project`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              uid: currentUserId,
+              deviceId: currentDeviceId,
+              version: chrome.runtime.getManifest().version,
+              accountKey: acctKey,
+              chatId: message.chatId,
+            }),
+          });
+        }
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || "Failed to save ChatGPT chat" });
       }
     })();
     return true;

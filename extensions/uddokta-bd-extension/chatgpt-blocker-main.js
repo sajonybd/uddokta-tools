@@ -34,6 +34,12 @@
       typeof cachedCfg?.projectIsolationEnabled === "boolean" ? cachedCfg.projectIsolationEnabled : true,
     allowedProjectId: cachedCfg?.projectId || "",
     allowedProjectUrl: cachedCfg?.projectUrl || "",
+    allowedProjectIds: Array.isArray(cachedCfg?.projectIds)
+      ? cachedCfg.projectIds
+      : cachedCfg?.projectId
+        ? [cachedCfg.projectId]
+        : [],
+    allowedChatIds: Array.isArray(cachedCfg?.chatIds) ? cachedCfg.chatIds : [],
     activeAccountKey: cachedCfg?.accountKey || "default",
     detectedAccountKey: "",
     targetProjectName: cachedCfg?.projectName || "",
@@ -247,8 +253,15 @@
     return data;
   }
 
-  function itemMatchesAllowedProject(item, allowedNorm) {
-    if (!item || !allowedNorm) return false;
+  function getAllowedProjectNorms() {
+    const rawList = [state.allowedProjectId, ...(state.allowedProjectIds || [])].filter(Boolean);
+    return Array.from(new Set(rawList.map(normalizeProjectId).filter(Boolean)));
+  }
+
+  function itemMatchesAllowedProject(item, allowedNormsArg) {
+    if (!item) return false;
+    const allowedNorms = Array.isArray(allowedNormsArg) ? allowedNormsArg : getAllowedProjectNorms();
+    if (!allowedNorms.length) return false;
     const candidates = [
       item.id,
       item.gizmo_id,
@@ -260,22 +273,29 @@
       item.resource?.gizmo?.id,
       item.resource?.gizmo?.short_url,
     ];
-    return candidates.some((c) => c && normalizeProjectId(String(c)) === allowedNorm);
+    return candidates.some((c) => c && allowedNorms.includes(normalizeProjectId(String(c))));
+  }
+
+  function conversationMatchesUser(item, allowedNormsArg) {
+    if (!item) return false;
+    if (itemMatchesAllowedProject(item, allowedNormsArg)) return true;
+    const cid = item.id || item.conversation_id || "";
+    return Boolean(cid && (state.allowedChatIds || []).includes(String(cid)));
   }
 
   function filterChatGptPayload(url, data, method) {
     if (!isChatGptHost || !state.projectIsolationEnabled) return data;
     if (!data || typeof data !== "object") return data;
 
-    const allowedNorm = normalizeProjectId(state.allowedProjectId);
+    const allowedNorms = getAllowedProjectNorms();
 
-    // Search results: always hide cross-user chats
+    // Search results: keep ONLY this user's chats/projects
     if (url.includes("/backend-api/conversations/search") || url.includes("/backend-api/search")) {
       if (Array.isArray(data.items)) {
-        data.items = allowedNorm ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.items = data.items.filter((i) => conversationMatchesUser(i, allowedNorms));
       }
       if (Array.isArray(data.results)) {
-        data.results = allowedNorm ? data.results.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.results = data.results.filter((i) => conversationMatchesUser(i, allowedNorms));
       }
       if (typeof data.total === "number") {
         data.total = Array.isArray(data.items) ? data.items.length : 0;
@@ -283,23 +303,31 @@
       return data;
     }
 
-    // Conversation list: hide all non-project chats and other users' project chats
+    // Conversation list: show ONLY this user's previous chats (inside their projects or owned chatIds)
     if (url.includes("/backend-api/conversations")) {
       if (Array.isArray(data.items)) {
-        data.items = allowedNorm ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.items = data.items.filter((i) => conversationMatchesUser(i, allowedNorms));
         data.total = data.items.length;
         data.has_missing_conversations = false;
+        const visibleIds = data.items.map((i) => i.id).filter(Boolean);
+        if (visibleIds.length > 0) {
+          window.dispatchEvent(new CustomEvent("UDDOKTABD_VISIBLE_CHATS", { detail: { chatIds: visibleIds } }));
+        }
       }
       return data;
     }
 
-    // Single conversation fetch: block viewing chats outside user's own project
+    // Single conversation fetch: block viewing chats outside user's own projects/chats
     if (/\/backend-api\/conversation\/[a-zA-Z0-9_-]+/.test(url) && (!method || method.toUpperCase() === "GET")) {
+      const idMatch = url.match(/\/backend-api\/conversation\/([a-zA-Z0-9_-]+)/);
+      const convId = idMatch ? idMatch[1] : "";
       const convProj = normalizeProjectId(
         data.gizmo_id || data.conversation_template_id || data.project_id || ""
       );
-      if (allowedNorm && convProj !== allowedNorm) {
-        if (state.allowedProjectUrl && !window.location.pathname.includes(allowedNorm)) {
+      const isOwnedProj = Boolean(convProj && allowedNorms.includes(convProj));
+      const isOwnedChat = Boolean(convId && (state.allowedChatIds || []).includes(convId));
+      if (allowedNorms.length && !isOwnedProj && !isOwnedChat) {
+        if (state.allowedProjectUrl && !isAllowedChatGptPath(window.location.pathname)) {
           setTimeout(() => window.location.replace(state.allowedProjectUrl), 0);
         }
         return {
@@ -311,7 +339,7 @@
       return data;
     }
 
-    // Sidebar / Projects / Gizmos list: show ONLY user's own project
+    // Sidebar / Projects / Gizmos list: show ALL projects owned by this user, hide all others
     if (
       url.includes("/backend-api/gizmos/snorlax/sidebar") ||
       url.includes("/backend-api/gizmos/bootstrap") ||
@@ -319,16 +347,16 @@
       /\/backend-api\/gizmos(\?|$)/.test(url)
     ) {
       if (Array.isArray(data)) {
-        return allowedNorm ? data.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        return allowedNorms.length ? data.filter((i) => itemMatchesAllowedProject(i, allowedNorms)) : [];
       }
       if (Array.isArray(data.items)) {
-        data.items = allowedNorm ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.items = allowedNorms.length ? data.items.filter((i) => itemMatchesAllowedProject(i, allowedNorms)) : [];
       }
       if (Array.isArray(data.gizmos)) {
-        data.gizmos = allowedNorm ? data.gizmos.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.gizmos = allowedNorms.length ? data.gizmos.filter((i) => itemMatchesAllowedProject(i, allowedNorms)) : [];
       }
       if (Array.isArray(data.list)) {
-        data.list = allowedNorm ? data.list.filter((i) => itemMatchesAllowedProject(i, allowedNorm)) : [];
+        data.list = allowedNorms.length ? data.list.filter((i) => itemMatchesAllowedProject(i, allowedNorms)) : [];
       }
       if ("cursor" in data) data.cursor = null;
       return data;
@@ -420,7 +448,7 @@
       window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE"));
     }
 
-    // Capture newly created project if ChatGPT UI created one
+    // Capture newly created project if ChatGPT UI created one (register as owned by this user)
     if (
       isChatGptHost &&
       state.projectIsolationEnabled &&
@@ -433,7 +461,7 @@
         const createdJson = await cloned.json();
         const created = extractCreatedProjectFromResponse(createdJson);
         if (created) {
-          notifyProjectResolved(created);
+          notifyProjectResolved({ ...created, addOnly: Boolean(state.allowedProjectId) });
         }
       } catch {}
     }
@@ -508,11 +536,15 @@
   // --- 3. ChatGPT Project Isolation & Auto-Creation ---
   function isAllowedChatGptPath(pathname) {
     if (!state.projectIsolationEnabled) return true;
-    const allowedNorm = normalizeProjectId(state.allowedProjectId);
-    if (!allowedNorm) return false;
+    const allowedNorms = getAllowedProjectNorms();
+    if (!allowedNorms.length) return false;
     if (pathname.startsWith("/auth/")) return true;
     if (pathname.startsWith("/g/")) {
-      return normalizeProjectId(pathname) === allowedNorm;
+      return allowedNorms.includes(normalizeProjectId(pathname));
+    }
+    if (pathname.startsWith("/c/")) {
+      const cid = pathname.slice(3).split("/")[0];
+      return Boolean(cid && (state.allowedChatIds || []).includes(cid));
     }
     return false;
   }
@@ -569,18 +601,37 @@
 
   function notifyProjectResolved(proj) {
     const accountKey = proj.accountKey || state.detectedAccountKey || state.activeAccountKey || "default";
+    const prevIds = Array.isArray(state.allowedProjectIds) ? state.allowedProjectIds : [];
+    const mergedProjectIds = Array.from(
+      new Set([...prevIds, state.allowedProjectId, proj.projectId].filter(Boolean))
+    );
+    const keepPrimary = Boolean(proj.addOnly && state.allowedProjectId);
     const resolved = {
       accountKey,
-      projectId: proj.projectId,
-      projectUrl: proj.projectUrl,
-      projectName: proj.projectName || state.targetProjectName || "UBD-Workspace",
+      projectId: keepPrimary ? state.allowedProjectId : proj.projectId,
+      projectUrl: keepPrimary && state.allowedProjectUrl ? state.allowedProjectUrl : proj.projectUrl,
+      projectName: keepPrimary && state.targetProjectName ? state.targetProjectName : proj.projectName || state.targetProjectName || "UBD-Workspace",
+      projectIds: mergedProjectIds,
+      chatIds: Array.isArray(state.allowedChatIds) ? state.allowedChatIds : [],
+      newProjectId: proj.projectId,
+      newProjectUrl: proj.projectUrl,
+      newProjectName: proj.projectName || "UBD-Workspace",
+      addOnly: Boolean(proj.addOnly),
     };
     state.allowedProjectId = resolved.projectId;
     state.allowedProjectUrl = resolved.projectUrl;
+    state.allowedProjectIds = mergedProjectIds;
     state.activeAccountKey = resolved.accountKey;
     state.chatgptProjects = {
       ...(state.chatgptProjects || {}),
-      [resolved.accountKey]: resolved,
+      [resolved.accountKey]: {
+        accountKey: resolved.accountKey,
+        projectId: resolved.projectId,
+        projectUrl: resolved.projectUrl,
+        projectName: resolved.projectName,
+        projectIds: mergedProjectIds,
+        chatIds: resolved.chatIds,
+      },
     };
     state.setupDone = true;
     state.setupRunning = false;
@@ -592,6 +643,8 @@
           projectIsolationEnabled: state.projectIsolationEnabled,
           projectId: resolved.projectId,
           projectUrl: resolved.projectUrl,
+          projectIds: mergedProjectIds,
+          chatIds: resolved.chatIds,
           accountKey: resolved.accountKey,
           projectName: resolved.projectName,
           chatgptProjects: state.chatgptProjects,
@@ -605,6 +658,12 @@
   function switchActiveAccountProject(nextProj, detectedKey) {
     state.allowedProjectId = nextProj?.projectId || "";
     state.allowedProjectUrl = nextProj?.projectUrl || "";
+    state.allowedProjectIds = Array.isArray(nextProj?.projectIds)
+      ? nextProj.projectIds
+      : nextProj?.projectId
+        ? [nextProj.projectId]
+        : [];
+    state.allowedChatIds = Array.isArray(nextProj?.chatIds) ? nextProj.chatIds : [];
     state.activeAccountKey = detectedKey || "default";
     state.setupDone = Boolean(nextProj?.projectId);
     state.setupRunning = false;
@@ -615,6 +674,8 @@
           projectIsolationEnabled: state.projectIsolationEnabled,
           projectId: state.allowedProjectId,
           projectUrl: state.allowedProjectUrl,
+          projectIds: state.allowedProjectIds,
+          chatIds: state.allowedChatIds,
           accountKey: state.activeAccountKey,
           projectName: nextProj?.projectName || state.targetProjectName,
           chatgptProjects: state.chatgptProjects,
@@ -628,6 +689,8 @@
           accountKey: state.activeAccountKey,
           projectId: state.allowedProjectId,
           projectUrl: state.allowedProjectUrl,
+          projectIds: state.allowedProjectIds,
+          chatIds: state.allowedChatIds,
           projectName: nextProj?.projectName || state.targetProjectName,
         },
       })
@@ -1066,6 +1129,14 @@
     if (detail.chatgptProject) {
       state.allowedProjectId = detail.chatgptProject.projectId || "";
       state.allowedProjectUrl = detail.chatgptProject.projectUrl || "";
+      state.allowedProjectIds = Array.isArray(detail.chatgptProject.projectIds)
+        ? detail.chatgptProject.projectIds
+        : detail.chatgptProject.projectId
+          ? [detail.chatgptProject.projectId]
+          : [];
+      state.allowedChatIds = Array.isArray(detail.chatgptProject.chatIds)
+        ? detail.chatgptProject.chatIds
+        : [];
       state.activeAccountKey = detail.chatgptProject.accountKey || "default";
       state.targetProjectName = detail.chatgptProject.projectName || "UBD-Workspace";
     }
@@ -1082,6 +1153,8 @@
           projectIsolationEnabled: state.projectIsolationEnabled,
           projectId: state.allowedProjectId,
           projectUrl: state.allowedProjectUrl,
+          projectIds: state.allowedProjectIds,
+          chatIds: state.allowedChatIds,
           accountKey: state.activeAccountKey,
           projectName: state.targetProjectName,
           chatgptProjects: state.chatgptProjects,

@@ -9,7 +9,18 @@ import { buildUserProjectName, compareSemver, getMinExtensionVersion } from "@/l
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { uid, deviceId, version, projectId, projectUrl, projectName, accountKey = "default", clear = false } = body;
+    const {
+      uid,
+      deviceId,
+      version,
+      projectId,
+      projectUrl,
+      projectName,
+      chatId,
+      accountKey = "default",
+      clear = false,
+      addOnly = false,
+    } = body;
 
     if (!uid || !deviceId) {
       return NextResponse.json({ error: "Missing identifiers" }, { status: 400 });
@@ -43,6 +54,31 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, cleared: true });
     }
 
+    // Track an individual chat ID for this user on this account
+    if (chatId && typeof chatId === "string" && /^[a-zA-Z0-9_-]{6,120}$/.test(chatId.trim())) {
+      const existing = await ChatGptProject.findOneAndUpdate(
+        { userId: uid, accountKey: normalizedAccountKey },
+        {
+          $addToSet: { chatIds: chatId.trim() },
+          $set: { updatedAt: new Date() },
+        },
+        { new: true }
+      );
+      if (existing) {
+        return NextResponse.json({
+          ok: true,
+          chatgptProject: {
+            accountKey: existing.accountKey,
+            projectId: existing.projectId,
+            projectUrl: existing.projectUrl,
+            projectName: existing.projectName,
+            projectIds: existing.projectIds || [existing.projectId],
+            chatIds: existing.chatIds || [],
+          },
+        });
+      }
+    }
+
     if (typeof projectId !== "string" || !/^[a-zA-Z0-9_-]{4,160}$/.test(projectId.trim())) {
       return NextResponse.json({ error: "Invalid projectId" }, { status: 400 });
     }
@@ -58,6 +94,31 @@ export async function POST(req: Request) {
         ? projectName.trim().slice(0, 80)
         : buildUserProjectName(String(user._id), user.customId);
 
+    if (addOnly) {
+      const existing = await ChatGptProject.findOne({ userId: uid, accountKey: normalizedAccountKey });
+      if (existing) {
+        const updated = await ChatGptProject.findOneAndUpdate(
+          { userId: uid, accountKey: normalizedAccountKey },
+          {
+            $addToSet: { projectIds: cleanProjectId },
+            $set: { updatedAt: new Date() },
+          },
+          { new: true }
+        );
+        return NextResponse.json({
+          ok: true,
+          chatgptProject: {
+            accountKey: updated.accountKey,
+            projectId: updated.projectId,
+            projectUrl: updated.projectUrl,
+            projectName: updated.projectName,
+            projectIds: Array.from(new Set([updated.projectId, ...(updated.projectIds || [])])),
+            chatIds: updated.chatIds || [],
+          },
+        });
+      }
+    }
+
     const saved = await ChatGptProject.findOneAndUpdate(
       { userId: uid, accountKey: normalizedAccountKey },
       {
@@ -67,9 +128,13 @@ export async function POST(req: Request) {
           projectName: cleanProjectName,
           updatedAt: new Date(),
         },
+        $addToSet: {
+          projectIds: cleanProjectId,
+        },
         $setOnInsert: {
           userId: uid,
           accountKey: normalizedAccountKey,
+          chatIds: [],
           createdAt: new Date(),
         },
       },
@@ -83,6 +148,8 @@ export async function POST(req: Request) {
         projectId: saved.projectId,
         projectUrl: saved.projectUrl,
         projectName: saved.projectName,
+        projectIds: Array.from(new Set([saved.projectId, ...(saved.projectIds || [])])),
+        chatIds: saved.chatIds || [],
       },
     });
   } catch (error) {
