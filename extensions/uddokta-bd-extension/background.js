@@ -1014,6 +1014,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             body: JSON.stringify({
               uid: currentUserId,
               deviceId: currentDeviceId,
+              version: chrome.runtime.getManifest().version,
               ...updatedProject,
             }),
           });
@@ -1054,6 +1055,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             body: JSON.stringify({
               uid: currentUserId,
               deviceId: currentDeviceId,
+              version: chrome.runtime.getManifest().version,
               accountKey,
               clear: true,
             }),

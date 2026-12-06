@@ -4,6 +4,42 @@ import ChatGptProject from "@/models/ChatGptProject";
 export const DEFAULT_EXTENSION_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
+export const DEFAULT_MIN_EXTENSION_VERSION = "2.1.0";
+
+export function compareSemver(a?: string | null, b?: string | null): number {
+  if (!a || typeof a !== "string") return -1;
+  if (!b || typeof b !== "string") return 1;
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => {
+        const num = parseInt(n, 10);
+        return Number.isFinite(num) ? num : NaN;
+      });
+
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.length === 0 || pa.some(Number.isNaN)) return -1;
+  if (pb.length === 0 || pb.some(Number.isNaN)) return 1;
+
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+export async function getMinExtensionVersion(): Promise<string> {
+  const setting = (await Setting.findOne({}).select("minExtensionVersion").lean()) as any;
+  const v = typeof setting?.minExtensionVersion === "string" ? setting.minExtensionVersion.trim() : "";
+  return v || DEFAULT_MIN_EXTENSION_VERSION;
+}
+
 export function buildUserProjectName(userId: string, customId?: number | null): string {
   if (customId && Number.isFinite(customId)) {
     return `UBD-${customId}`;
@@ -54,6 +90,10 @@ export async function getExtensionConfigForUser({
   const proxyEnabled = Boolean(s?.chatgptProxyEnabled && proxyHost && proxyPort > 0 && proxyPort <= 65535);
 
   return {
+    minExtensionVersion:
+      typeof s?.minExtensionVersion === "string" && s.minExtensionVersion.trim().length > 0
+        ? s.minExtensionVersion.trim()
+        : DEFAULT_MIN_EXTENSION_VERSION,
     userAgent:
       typeof s?.extensionUserAgent === "string" && s.extensionUserAgent.trim().length > 0
         ? s.extensionUserAgent.trim()

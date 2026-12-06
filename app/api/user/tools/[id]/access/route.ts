@@ -6,7 +6,7 @@ import Tool from "@/models/Tool";
 import Package from "@/models/Package";
 import Subscription from "@/models/Subscription";
 import User from "@/models/User";
-import { getExtensionConfigForUser } from "@/lib/extension-config";
+import { compareSemver, getExtensionConfigForUser } from "@/lib/extension-config";
 
 export const dynamic = "force-dynamic";
 
@@ -72,6 +72,30 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     return NextResponse.json({ error: "Access denied" }, { status: 403 });
   }
 
+  const extensionConfig = await getExtensionConfigForUser({
+    userId: String(dbUser?._id || user.id || user._id),
+    customId: dbUser?.customId ?? null,
+    includeProxy: true,
+  });
+
+  const requiresExtension =
+    tool.loginMethod === "cookies" || tool.loginMethod === "localstorage" || tool.loginMethod === "indexeddb";
+
+  if (requiresExtension) {
+    const reqUrl = new URL(req.url);
+    const extVersion = reqUrl.searchParams.get("extVersion") || req.headers.get("x-extension-version") || "";
+    if (!extVersion || compareSemver(extVersion, extensionConfig.minExtensionVersion) < 0) {
+      return NextResponse.json(
+        {
+          error: `Outdated extension version${extVersion ? ` (v${extVersion})` : ""}. Please update to v${extensionConfig.minExtensionVersion} or newer.`,
+          code: "EXTENSION_OUTDATED",
+          minExtensionVersion: extensionConfig.minExtensionVersion,
+        },
+        { status: 426 }
+      );
+    }
+  }
+
   let loginData = tool.loginData ?? null;
 
   if (tool.loginMethod === "cookies" && loginData) {
@@ -94,18 +118,13 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     }
   }
 
-  const extensionConfig = await getExtensionConfigForUser({
-    userId: String(dbUser?._id || user.id || user._id),
-    customId: dbUser?.customId ?? null,
-    includeProxy: true,
-  });
-
   return NextResponse.json(
     {
       toolId: tool._id,
       toolName: tool.name,
       targetUrl: tool.url,
       loginMethod: tool.loginMethod || "none",
+      minExtensionVersion: extensionConfig.minExtensionVersion,
       loginData,
       extensionConfig,
     },

@@ -13,8 +13,38 @@ interface ToolAccessLauncherProps {
 type AccessResponse = {
   targetUrl: string;
   loginMethod: "none" | "cookies" | "localstorage" | "indexeddb" | "cloud";
+  minExtensionVersion?: string;
   loginData: any;
+  extensionConfig?: any;
 };
+
+const DEFAULT_MIN_EXTENSION_VERSION = "2.1.0";
+
+function compareSemver(a?: string | null, b?: string | null): number {
+  if (!a || typeof a !== "string") return -1;
+  if (!b || typeof b !== "string") return 1;
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => {
+        const num = parseInt(n, 10);
+        return Number.isFinite(num) ? num : NaN;
+      });
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.length === 0 || pa.some(Number.isNaN)) return -1;
+  if (pb.length === 0 || pb.some(Number.isNaN)) return 1;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
 
 // Official Chrome Web Store & local extracted backup extension IDs
 const KNOWN_EXTENSION_IDS = [
@@ -73,16 +103,16 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     return `Launch ${toolName}`;
   };
 
-  async function waitForExtensionReady(timeoutMs: number) {
+  async function waitForExtensionReady(timeoutMs: number): Promise<{ installed: boolean; version: string | null }> {
     const requestId =
       typeof crypto !== "undefined" && crypto.randomUUID
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random()}`;
 
-    return await new Promise<boolean>((resolve) => {
+    return await new Promise<{ installed: boolean; version: string | null }>((resolve) => {
       const timeout = window.setTimeout(() => {
         window.removeEventListener("message", handler as EventListener);
-        resolve(false);
+        resolve({ installed: false, version: null });
       }, timeoutMs);
 
       const handler = (event: MessageEvent) => {
@@ -96,7 +126,10 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
         ) {
           window.clearTimeout(timeout);
           window.removeEventListener("message", handler as EventListener);
-          resolve(true);
+          resolve({
+            installed: true,
+            version: typeof data.version === "string" ? data.version : null,
+          });
         }
       };
 
@@ -106,8 +139,8 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     });
   }
 
-  async function checkExtensionInstalled(): Promise<boolean> {
-    if (typeof window === "undefined") return false;
+  async function checkExtensionInstalled(): Promise<{ installed: boolean; version: string | null }> {
+    if (typeof window === "undefined") return { installed: false, version: null };
 
     return new Promise((resolve) => {
       if (window.chrome && window.chrome.runtime && window.chrome.runtime.sendMessage) {
@@ -117,10 +150,9 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
             { type: "PING" },
             (response: any) => {
               if (window.chrome?.runtime?.lastError) {
-                // Fallback to postMessage check since the user's extension might not be updated to the new store version yet
                 waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then(resolve);
-              } else if (response && response.type === "PONG") {
-                resolve(true);
+              } else if (response && response.type === "PONG" && typeof response.version === "string") {
+                resolve({ installed: true, version: response.version });
               } else {
                 waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then(resolve);
               }
@@ -136,13 +168,53 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     });
   }
 
+  function showOutdatedExtensionToast(currentVer: string | null, minVer: string) {
+    toast.error("Extension Update Required", {
+      description: `Your extension${currentVer ? ` (v${currentVer})` : ""} is outdated and disabled. Please update to v${minVer} or newer.`,
+      action: {
+        label: "Update Extension",
+        onClick: () => window.open("/download/extension", "_blank"),
+      },
+    });
+  }
+
   async function handleLaunch() {
     try {
       setLoading(true);
-      const res = await fetch(`/api/user/tools/${toolId}/access`, { cache: "no-store" });
+
+      const expectsExtension =
+        Boolean(loginMethod && loginMethod !== "none" && loginMethod !== "cloud");
+
+      let extStatus: { installed: boolean; version: string | null } = { installed: false, version: null };
+      if (expectsExtension) {
+        extStatus = await checkExtensionInstalled();
+        if (!extStatus.installed) {
+          toast.error("Extension Verification Failed", {
+            description: "Please download and install the official UddoktaBD Premium Tools extension to access this tool.",
+            action: {
+              label: "Download",
+              onClick: () => window.open("/download/extension", "_blank"),
+            },
+          });
+          return;
+        }
+        if (!extStatus.version || compareSemver(extStatus.version, DEFAULT_MIN_EXTENSION_VERSION) < 0) {
+          showOutdatedExtensionToast(extStatus.version, DEFAULT_MIN_EXTENSION_VERSION);
+          return;
+        }
+      }
+
+      const accessQuery = extStatus.version
+        ? `?extVersion=${encodeURIComponent(extStatus.version)}`
+        : "";
+      const res = await fetch(`/api/user/tools/${toolId}/access${accessQuery}`, { cache: "no-store" });
       const payload = await res.json();
 
       if (!res.ok) {
+        if (payload?.code === "EXTENSION_OUTDATED") {
+          showOutdatedExtensionToast(extStatus.version, payload?.minExtensionVersion || DEFAULT_MIN_EXTENSION_VERSION);
+          return;
+        }
         throw new Error(payload?.error || "Failed to access tool");
       }
 
@@ -156,8 +228,10 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
         return;
       }
 
-      const ready = await checkExtensionInstalled();
-      if (!ready) {
+      if (!extStatus.installed) {
+        extStatus = await checkExtensionInstalled();
+      }
+      if (!extStatus.installed) {
         toast.error("Extension Verification Failed", {
           description: "Please download and install the official UddoktaBD Premium Tools extension to access this tool.",
           action: {
@@ -165,6 +239,12 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
             onClick: () => window.open("/download/extension", "_blank"),
           },
         });
+        return;
+      }
+
+      const requiredMinVersion = access.minExtensionVersion || DEFAULT_MIN_EXTENSION_VERSION;
+      if (!extStatus.version || compareSemver(extStatus.version, requiredMinVersion) < 0) {
+        showOutdatedExtensionToast(extStatus.version, requiredMinVersion);
         return;
       }
 

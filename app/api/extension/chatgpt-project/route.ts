@@ -4,18 +4,23 @@ import User from "@/models/User";
 import UserDevice from "@/models/UserDevice";
 import DeviceSession from "@/models/DeviceSession";
 import ChatGptProject from "@/models/ChatGptProject";
-import { buildUserProjectName } from "@/lib/extension-config";
+import { buildUserProjectName, compareSemver, getMinExtensionVersion } from "@/lib/extension-config";
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { uid, deviceId, projectId, projectUrl, projectName, accountKey = "default", clear = false } = body;
+    const { uid, deviceId, version, projectId, projectUrl, projectName, accountKey = "default", clear = false } = body;
 
     if (!uid || !deviceId) {
       return NextResponse.json({ error: "Missing identifiers" }, { status: 400 });
     }
 
     await dbConnect();
+
+    const minExtensionVersion = await getMinExtensionVersion();
+    if (!version || compareSemver(version, minExtensionVersion) < 0) {
+      return NextResponse.json({ error: "Outdated extension version" }, { status: 426 });
+    }
 
     const [user, device, activeSession] = await Promise.all([
       User.findById(uid).select("role status isLocked lockedUntil customId"),

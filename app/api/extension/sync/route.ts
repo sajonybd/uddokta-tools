@@ -4,7 +4,7 @@ import User from "@/models/User";
 import UserDevice from "@/models/UserDevice";
 import SecurityLog from "@/models/SecurityLog";
 import Subscription from "@/models/Subscription";
-import { getExtensionConfigForUser } from "@/lib/extension-config";
+import { compareSemver, getExtensionConfigForUser, getMinExtensionVersion } from "@/lib/extension-config";
 
 export async function POST(req: Request) {
   try {
@@ -59,6 +59,16 @@ export async function POST(req: Request) {
     const user = await User.findById(uid).select("role status isLocked lockedUntil forcePurgePending lockReason customId");
     if (!user) {
        return NextResponse.json({ action: "PURGE" }); // User deleted
+    }
+
+    // Reject outdated extension versions immediately (even before ACK_PURGE) and trigger purge
+    const minExtensionVersion = await getMinExtensionVersion();
+    if (!version || compareSemver(version, minExtensionVersion) < 0) {
+       return NextResponse.json({
+         action: "PURGE",
+         reason: "OUTDATED_EXTENSION",
+         minExtensionVersion,
+       });
     }
 
     if (shouldLockUser && !user.isLocked && user.role !== 'admin') {

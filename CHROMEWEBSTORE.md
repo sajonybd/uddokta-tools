@@ -126,7 +126,7 @@ UddoktaBD
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 2.1.0 | 2026-12-06 | 1. Added `canva.com` host permission and session/logout protection. <br> 2. Added unified User-Agent enforcement across ChatGPT and all tools. <br> 3. Added dedicated ChatGPT PAC proxy support with username/password authentication. <br> 4. Added ChatGPT account/chat/project hiding and automatic per-user isolated Project creation and locking. | Ready |
+| 2.1.0 | 2026-12-06 | 1. Added `canva.com` host permission and session/logout protection. <br> 2. Added unified Chrome 158.0.0.0 User-Agent and Client Hints enforcement across ChatGPT and all tools. <br> 3. Added dedicated ChatGPT PAC proxy support with username/password authentication. <br> 4. Added ChatGPT account/chat/project hiding, automatic per-user isolated Project creation and locking, and automatic per-ChatGPT-account rotation (`oai_<hash>`). <br> 5. Enforced minimum required extension version (`2.1.0`) across dashboard launcher and sync APIs so older versions are disabled and purged. | Ready |
 | 1.0.0 | 2026-06-06 | Initial store resubmission draft. <br> 1. Updated all extension icons to valid PNG files to fix rendering issues. <br> 2. Configured website privacy policy URL. <br> 3. Implemented secure workspace UI controls (hiding settings, upgrades, and logout interfaces on target tool pages) and custom branding injection. | Draft |
 
 

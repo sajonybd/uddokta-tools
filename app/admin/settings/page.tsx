@@ -71,7 +71,8 @@ export default function SettingsPage() {
     chatgptProxyPort: 0,
     chatgptProxyUsername: "",
     chatgptProxyPassword: "",
-    chatgptProjectIsolationEnabled: true
+    chatgptProjectIsolationEnabled: true,
+    minExtensionVersion: "2.1.0"
   });
 
   useEffect(() => {
@@ -116,7 +117,8 @@ export default function SettingsPage() {
             chatgptProxyPort: data.chatgptProxyPort ?? 0,
             chatgptProxyUsername: data.chatgptProxyUsername || "",
             chatgptProxyPassword: data.chatgptProxyPassword || "",
-            chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true
+            chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true,
+            minExtensionVersion: data.minExtensionVersion || "2.1.0"
           });
         }
       }
@@ -312,6 +314,19 @@ export default function SettingsPage() {
                 />
                 <p className="text-xs text-muted-foreground">
                   Synced automatically to active user extensions so every subscriber shares the exact same browser User-Agent.
+                </p>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t">
+                <Label htmlFor="minExtensionVersion">Minimum Required Extension Version</Label>
+                <Input
+                  id="minExtensionVersion"
+                  placeholder="2.1.0"
+                  value={settings.minExtensionVersion}
+                  onChange={handleChange}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Extensions older than this version are automatically blocked from launching tools and purged on sync.
                 </p>
               </div>
             </CardContent>
