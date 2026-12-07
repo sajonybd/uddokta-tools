@@ -132,9 +132,15 @@
   }
 
   // --- 2. Workspace Shield Overlay for ChatGPT during setup/redirect ---
+  let shieldTimeoutId = null;
+
   function showWorkspaceShield(messageText) {
     if (!isChatGptHost || !isolationEnabled) return;
-    if (shieldEl && document.documentElement.contains(shieldEl)) return;
+    if (shieldEl && document.documentElement.contains(shieldEl)) {
+      const msgNode = shieldEl.querySelector("#ubd-shield-msg");
+      if (msgNode && messageText) msgNode.textContent = messageText;
+      return;
+    }
     shieldEl = document.createElement("div");
     shieldEl.id = "ubd-workspace-shield";
     shieldEl.setAttribute(
@@ -143,14 +149,25 @@
     );
     shieldEl.innerHTML = `
       <div style="width:44px;height:44px;border:3px solid rgba(255,255,255,0.18);border-top-color:#8b5cf6;border-radius:9999px;animation:ubdspin 0.8s linear infinite;margin-bottom:16px;"></div>
-      <div style="font-size:18px;font-weight:600;margin-bottom:6px;">${messageText || "Preparing your private workspace..."}</div>
+      <div id="ubd-shield-msg" style="font-size:18px;font-weight:600;margin-bottom:6px;">${messageText || "Preparing your private workspace..."}</div>
       <div style="font-size:13px;color:#94a3b8;max-width:380px;">Isolating your personal ChatGPT Project so your chats stay private.</div>
       <style>@keyframes ubdspin{to{transform:rotate(360deg)}}</style>
     `;
     document.documentElement.appendChild(shieldEl);
+
+    if (shieldTimeoutId) clearTimeout(shieldTimeoutId);
+    shieldTimeoutId = setTimeout(() => {
+      if (shieldEl && document.documentElement.contains(shieldEl) && isOnAllowedProjectPage()) {
+        removeWorkspaceShield();
+      }
+    }, 10000);
   }
 
   function removeWorkspaceShield() {
+    if (shieldTimeoutId) {
+      clearTimeout(shieldTimeoutId);
+      shieldTimeoutId = null;
+    }
     if (shieldEl && shieldEl.parentNode) {
       shieldEl.parentNode.removeChild(shieldEl);
     }
@@ -371,6 +388,12 @@
           accountKey: staleKey,
         });
       } catch {}
+    }
+  });
+
+  window.addEventListener("UDDOKTABD_PROJECT_VERIFIED", () => {
+    if (isOnAllowedProjectPage()) {
+      removeWorkspaceShield();
     }
   });
 

@@ -42,6 +42,7 @@
     allowedChatIds: Array.isArray(cachedCfg?.chatIds) ? cachedCfg.chatIds : [],
     activeAccountKey: cachedCfg?.accountKey || "default",
     detectedAccountKey: "",
+    accessToken: "",
     targetProjectName: cachedCfg?.projectName || "",
     chatgptProjects: cachedCfg?.chatgptProjects || {},
     userId: cachedCfg?.userId || "",
@@ -437,17 +438,6 @@
 
     const response = await originalFetch.apply(this, args);
 
-    // Detect stale/deleted assigned project
-    if (
-      isChatGptHost &&
-      state.projectIsolationEnabled &&
-      state.allowedProjectId &&
-      (response.status === 404 || response.status === 403) &&
-      url.includes(`/backend-api/gizmos/${extractRawProjectId(state.allowedProjectId)}`)
-    ) {
-      window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE"));
-    }
-
     // Capture newly created project if ChatGPT UI created one (register as owned by this user)
     if (
       isChatGptHost &&
@@ -473,9 +463,10 @@
       try {
         let data = await response.json();
         if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
+          if (data?.accessToken) state.accessToken = data.accessToken;
           const rawAcctId = data?.user?.id || data?.user?.email || data?.id || data?.email || "";
           if (rawAcctId) {
-            handleDetectedAccount(rawAcctId);
+            handleDetectedAccount(rawAcctId, data?.accessToken || state.accessToken);
           }
         }
         data = scrubUserIdentity(url, data);
@@ -700,27 +691,58 @@
     );
   }
 
-  async function verifyProjectOnCurrentAccount(projectId) {
+  async function verifyProjectOnCurrentAccount(projectId, accessToken) {
     if (!projectId) return false;
     try {
-      const rawId = extractRawProjectId(projectId);
-      const res = await originalFetch.call(window, `/backend-api/gizmos/${rawId}`, {
+      const token = accessToken || state.accessToken || "";
+      const deviceIdCookie = getCookieValue("oai-did");
+      const headers = {
+        "Content-Type": "application/json",
+        "OAI-Language": capturedOaiHeaders["oai-language"] || navigator.language || "en-US",
+      };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      } else if (capturedOaiHeaders["authorization"]) {
+        headers["Authorization"] = capturedOaiHeaders["authorization"];
+      } else {
+        // Without a bearer token we cannot reliably verify; assume valid to avoid false resets
+        return true;
+      }
+      if (capturedOaiHeaders["oai-device-id"] || deviceIdCookie) {
+        headers["OAI-Device-Id"] = capturedOaiHeaders["oai-device-id"] || deviceIdCookie;
+      }
+
+      const res = await originalFetch.call(window, "/backend-api/gizmos/snorlax/sidebar?owned_only=true", {
         method: "GET",
+        headers,
         credentials: "include",
         __ubdInternal: true,
       });
-      if (res.status === 404 || res.status === 403 || res.status === 400) {
+      if (!res.ok) {
+        // Non-200 (e.g. 401/403/429) could be transient; do not falsely wipe saved projects
+        return true;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data) return true;
+      const projects = extractProjectsFromSidebarJson(data);
+      const targetNorm = normalizeProjectId(projectId);
+      if (projects.some((p) => normalizeProjectId(p.projectId) === targetNorm)) {
+        return true;
+      }
+      // Only treat as missing if sidebar returned complete unpaginated list
+      if (!data.cursor) {
         return false;
       }
-      return res.ok;
+      return true;
     } catch {
       return true;
     }
   }
 
   let handlingAccountCheck = false;
-  async function handleDetectedAccount(rawAcctId) {
+  async function handleDetectedAccount(rawAcctId, accessToken) {
     if (!isChatGptHost || !state.projectIsolationEnabled || !state.configLoaded) return;
+    if (accessToken) state.accessToken = accessToken;
     const detectedKey = hashAccountIdentifier(rawAcctId);
     if (!detectedKey) return;
     state.detectedAccountKey = detectedKey;
@@ -734,18 +756,19 @@
     try {
       const mapped = state.chatgptProjects?.[detectedKey];
       if (mapped?.projectId) {
-        const stillExists = await verifyProjectOnCurrentAccount(mapped.projectId);
+        const stillExists = await verifyProjectOnCurrentAccount(mapped.projectId, state.accessToken);
         if (stillExists) {
           state.accountVerified = true;
-          if (normalizeProjectId(state.allowedProjectId) !== normalizeProjectId(mapped.projectId)) {
+          if (normalizeProjectId(state.allowedProjectId) !== normalizeProjectId(mapped.projectId) || state.activeAccountKey !== detectedKey) {
             switchActiveAccountProject(mapped, detectedKey);
             enforceCurrentLocation();
           } else {
             state.activeAccountKey = detectedKey;
+            window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_VERIFIED"));
           }
           return;
         }
-        // Mapped project was deleted -> clear and recreate
+        // Mapped project confirmed absent from complete sidebar -> clear and recreate
         delete state.chatgptProjects[detectedKey];
         window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: detectedKey } }));
         switchActiveAccountProject(null, detectedKey);
@@ -755,7 +778,7 @@
 
       // If we currently have a legacy "default" project, verify if it belongs to this account
       if (state.allowedProjectId && state.activeAccountKey === "default") {
-        const belongsToCurrent = await verifyProjectOnCurrentAccount(state.allowedProjectId);
+        const belongsToCurrent = await verifyProjectOnCurrentAccount(state.allowedProjectId, state.accessToken);
         if (belongsToCurrent) {
           notifyProjectResolved({
             accountKey: detectedKey,
@@ -980,6 +1003,7 @@
       }
 
       const accessToken = sessionJson?.accessToken || "";
+      if (accessToken) state.accessToken = accessToken;
       if (!sessionJson?.user && !accessToken) {
         state.setupRunning = false;
         window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
@@ -993,7 +1017,7 @@
         state.activeAccountKey = detectedKey;
         const mapped = state.chatgptProjects?.[detectedKey];
         if (mapped?.projectId) {
-          const valid = await verifyProjectOnCurrentAccount(mapped.projectId);
+          const valid = await verifyProjectOnCurrentAccount(mapped.projectId, accessToken);
           if (valid) {
             state.setupRunning = false;
             switchActiveAccountProject(mapped, detectedKey);
@@ -1172,9 +1196,10 @@
         .call(window, "/api/auth/session", { credentials: "include", __ubdInternal: true })
         .then((r) => (r && r.ok ? r.json() : null))
         .then((sess) => {
+          if (sess?.accessToken) state.accessToken = sess.accessToken;
           const rawAcctId = sess?.user?.id || sess?.user?.email || "";
           if (rawAcctId) {
-            return handleDetectedAccount(rawAcctId);
+            return handleDetectedAccount(rawAcctId, sess?.accessToken || "");
           }
           if (state.allowedProjectId) {
             enforceCurrentLocation();
