@@ -48,6 +48,7 @@
     chatgptProjects: cachedCfg?.chatgptProjects || {},
     userId: cachedCfg?.userId || "",
     configLoaded: Boolean(cachedCfg),
+    isAuthenticated: null,
     setupRunning: false,
     setupDone: false,
     accountVerified: false,
@@ -481,9 +482,24 @@
       } catch {}
     }
 
+    if (isChatGptHost && url.includes("/api/auth/session") && response.status === 401) {
+      state.isAuthenticated = false;
+      window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+    }
+
     if (response.ok && isProtectedEndpoint(url)) {
       try {
         let data = await response.json();
+        if (isChatGptHost && url.includes("/api/auth/session")) {
+          if (!data?.user && !data?.accessToken) {
+            state.isAuthenticated = false;
+            window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+          } else {
+            const wasUnauth = state.isAuthenticated === false;
+            state.isAuthenticated = true;
+            if (wasUnauth) window.dispatchEvent(new CustomEvent("UDDOKTABD_AUTHENTICATED"));
+          }
+        }
         if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
           if (data?.accessToken) state.accessToken = data.accessToken;
           const acctCandidates = [data?.user?.id, data?.user?.email, data?.id, data?.email].filter(Boolean);
@@ -552,7 +568,7 @@
 
   // --- 3. ChatGPT Project Isolation & Auto-Creation ---
   function isAllowedChatGptPath(pathname) {
-    if (!state.projectIsolationEnabled) return true;
+    if (!state.projectIsolationEnabled || state.isAuthenticated === false) return true;
     const allowedNorms = getAllowedProjectNorms();
     if (!allowedNorms.length) return false;
     if (pathname.startsWith("/auth/")) return true;
@@ -567,7 +583,7 @@
   }
 
   function enforceCurrentLocation() {
-    if (!isChatGptHost || !state.projectIsolationEnabled) return;
+    if (!isChatGptHost || !state.projectIsolationEnabled || state.isAuthenticated === false) return;
     const allowedNorm = normalizeProjectId(state.allowedProjectId);
     if (!allowedNorm || !state.allowedProjectUrl) return;
 
@@ -593,7 +609,7 @@
 
     history.pushState = function (s, title, urlArg) {
       const parsed = resolveTargetUrl(urlArg);
-      if (parsed && state.projectIsolationEnabled && state.allowedProjectId) {
+      if (parsed && state.projectIsolationEnabled && state.isAuthenticated !== false && state.allowedProjectId) {
         if (!isAllowedChatGptPath(parsed.pathname)) {
           if (state.allowedProjectUrl) {
             return origPushState.call(this, s, title, new URL(state.allowedProjectUrl).pathname);
@@ -605,7 +621,7 @@
 
     history.replaceState = function (s, title, urlArg) {
       const parsed = resolveTargetUrl(urlArg);
-      if (parsed && state.projectIsolationEnabled && state.allowedProjectId) {
+      if (parsed && state.projectIsolationEnabled && state.isAuthenticated !== false && state.allowedProjectId) {
         if (!isAllowedChatGptPath(parsed.pathname)) {
           if (state.allowedProjectUrl) {
             return origReplaceState.call(this, s, title, new URL(state.allowedProjectUrl).pathname);
@@ -1085,10 +1101,12 @@
       const accessToken = sessionJson?.accessToken || "";
       if (accessToken) state.accessToken = accessToken;
       if (!sessionJson?.user && !accessToken) {
+        state.isAuthenticated = false;
         state.setupRunning = false;
         window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
         return;
       }
+      state.isAuthenticated = true;
 
       const acctCandidates = [sessionJson?.user?.id, sessionJson?.user?.email].filter(Boolean);
       const candKeys = Array.from(new Set(acctCandidates.map(hashAccountIdentifier).filter(Boolean)));
@@ -1150,6 +1168,11 @@
           enforceCurrentLocation();
           return;
         }
+      } else if (sidebarRes?.status === 401) {
+        state.isAuthenticated = false;
+        state.setupRunning = false;
+        window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+        return;
       } else {
         errors.push(`sidebar_${sidebarRes?.status || "net"}`);
       }
@@ -1209,6 +1232,12 @@
         return;
       }
       if (uiResult?.error) errors.push(uiResult.error);
+
+      if (errors.some((e) => e.endsWith("_401"))) {
+        state.isAuthenticated = false;
+        window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+        return;
+      }
 
       window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_ERROR", { detail: { reason: errors.join(", ") } }));
     } catch (err) {
@@ -1276,8 +1305,22 @@
       // Always verify account identity on the current page so switching ChatGPT accounts never uses an old account's project
       originalFetch
         .call(window, "/api/auth/session", { credentials: "include", __ubdInternal: true })
-        .then((r) => (r && r.ok ? r.json() : null))
+        .then(async (r) => {
+          if (!r || !r.ok) return { _httpStatus: r?.status || 0 };
+          try {
+            return await r.json();
+          } catch {
+            return null;
+          }
+        })
         .then((sess) => {
+          if (!sess || sess._httpStatus === 401 || (!sess?.user && !sess?.accessToken)) {
+            state.isAuthenticated = false;
+            window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+            return;
+          }
+          state.isAuthenticated = true;
+          window.dispatchEvent(new CustomEvent("UDDOKTABD_AUTHENTICATED"));
           if (sess?.accessToken) state.accessToken = sess.accessToken;
           const acctCandidates = [sess?.user?.id, sess?.user?.email].filter(Boolean);
           if (acctCandidates.length) {
@@ -1290,16 +1333,9 @@
           }
         })
         .catch(() => {
-          if (state.allowedProjectId) enforceCurrentLocation();
+          state.isAuthenticated = false;
+          window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
         });
     }
   });
-
-  if (isChatGptHost && state.configLoaded && state.projectIsolationEnabled) {
-    if (state.allowedProjectId) {
-      enforceCurrentLocation();
-    } else {
-      ensureUserProject();
-    }
-  }
 })();

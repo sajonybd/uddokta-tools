@@ -12,6 +12,7 @@
   let allowedChatIds = [];
   let allowedProjectUrl = "";
   let isolationEnabled = isChatGptHost;
+  let isChatGptUnauthenticated = false;
   let shieldEl = null;
   const savedProjectKeys = new Set();
   const clearedStaleKeys = new Set();
@@ -97,7 +98,7 @@
 
   function updateProjectStyle() {
     if (!isChatGptHost) return;
-    if (!isolationEnabled) {
+    if (!isolationEnabled || isChatGptUnauthenticated) {
       projectStyleEl.textContent = "";
       return;
     }
@@ -135,7 +136,7 @@
   let shieldTimeoutId = null;
 
   function showWorkspaceShield(messageText) {
-    if (!isChatGptHost || !isolationEnabled) return;
+    if (!isChatGptHost || !isolationEnabled || isChatGptUnauthenticated) return;
     if (shieldEl && document.documentElement.contains(shieldEl)) {
       const msgNode = shieldEl.querySelector("#ubd-shield-msg");
       if (msgNode && messageText) msgNode.textContent = messageText;
@@ -225,7 +226,7 @@
 
     updateProjectStyle();
 
-    if (!isolationEnabled || isOnAllowedProjectPage()) {
+    if (!isolationEnabled || isChatGptUnauthenticated || isOnAllowedProjectPage()) {
       removeWorkspaceShield();
     }
 
@@ -283,7 +284,7 @@
   try {
     chrome.runtime.sendMessage({ type: "GET_CHATGPT_CONFIG" }, (res) => {
       if (chrome.runtime.lastError || !res?.ok) {
-        if (!isChatGptHost) removeWorkspaceShield();
+        removeWorkspaceShield();
         return;
       }
       pushConfigToMainWorld(res.config, res.userId);
@@ -398,7 +399,18 @@
   });
 
   window.addEventListener("UDDOKTABD_UNAUTHENTICATED", () => {
+    isChatGptUnauthenticated = true;
+    allowedNorm = "";
+    allowedNorms = [];
+    allowedChatIds = [];
+    allowedProjectUrl = "";
+    updateProjectStyle();
     removeWorkspaceShield();
+  });
+
+  window.addEventListener("UDDOKTABD_AUTHENTICATED", () => {
+    isChatGptUnauthenticated = false;
+    updateProjectStyle();
   });
 
   window.addEventListener("UDDOKTABD_PROJECT_ERROR", (event) => {
@@ -434,7 +446,7 @@
       return;
     }
 
-    if (isChatGptHost && isolationEnabled && allowedNorm && allowedProjectUrl) {
+    if (isChatGptHost && isolationEnabled && !isChatGptUnauthenticated && allowedNorm && allowedProjectUrl) {
       if (!path.startsWith("/auth/") && !isOnAllowedProjectPage()) {
         // Loop guard: if ChatGPT rejects the saved project URL repeatedly, treat it as stale
         try {
@@ -491,6 +503,20 @@
 
   // --- 5. DOM Observer: Branding, Menu Blocking, and Project Isolation ---
   const observer = new MutationObserver(() => {
+    if (
+      isChatGptHost &&
+      !isChatGptUnauthenticated &&
+      document.querySelector('[data-testid="login-button"], [data-testid="welcome-login-button"]')
+    ) {
+      isChatGptUnauthenticated = true;
+      allowedNorm = "";
+      allowedNorms = [];
+      allowedChatIds = [];
+      allowedProjectUrl = "";
+      updateProjectStyle();
+      removeWorkspaceShield();
+    }
+
     checkAndBlockLogout();
 
     // Logout & settings links
@@ -511,7 +537,7 @@
         }
       }
 
-      if (isChatGptHost && isolationEnabled) {
+      if (isChatGptHost && isolationEnabled && !isChatGptUnauthenticated) {
         // Rewire "New chat" / home links to start a fresh chat inside user's active/primary project
         if (href === "/" || href === "/?model=") {
           const targetNewChat = getNewChatTargetUrl();
@@ -561,7 +587,7 @@
     if (isCanvaHost) return;
 
     // ChatGPT-specific sidebar button & section hiding (keep New Chat and New Project accessible!)
-    if (isChatGptHost && isolationEnabled) {
+    if (isChatGptHost && isolationEnabled && !isChatGptUnauthenticated) {
       const newChatBtn = document.querySelector('[data-testid="create-new-chat-button"]');
       const targetNewChat = getNewChatTargetUrl();
       if (newChatBtn && targetNewChat && !newChatBtn.dataset.ubdNewChatBound) {
