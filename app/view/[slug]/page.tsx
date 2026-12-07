@@ -70,6 +70,8 @@ export default async function ViewCustomPage(props: ViewPageProps) {
   }
 
   // 4. Check User Subscriptions for Linked Tool
+  void Package.modelName;
+  void Tool.modelName;
   const dbUser = await User.findById(user.id).populate({
       path: 'subscriptions.packageId',
       model: 'Package',

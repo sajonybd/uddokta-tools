@@ -21,6 +21,9 @@ export async function GET(req: Request) {
   const user = session.user as any;
 
   try {
+    void Package.modelName;
+    void Tool.modelName;
+    void Coupon.modelName;
     const orders = await Order.find({ user: user.id })
       .populate('items.package')
       .populate('couponApplied')

@@ -46,6 +46,7 @@ export default async function ToolAccessPage(props: ToolAccessPageProps) {
   if (user.role === 'admin') {
       hasAccess = true;
   } else {
+      void Package.modelName;
       const subs = await Subscription.find({
         user: user.id || user._id,
         status: "active",

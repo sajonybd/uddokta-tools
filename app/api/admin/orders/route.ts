@@ -21,6 +21,8 @@ export async function GET(req: Request) {
   await dbConnect();
   try {
     await checkAdmin();
+    void Package.modelName;
+    void Tool.modelName;
     const orders = await Order.find({})
         .populate('user', 'name email')
         .populate('items.package', 'name price')

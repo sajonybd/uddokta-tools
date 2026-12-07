@@ -1,4 +1,9 @@
 import mongoose from "mongoose";
+import Package from "@/models/Package";
+import Tool from "@/models/Tool";
+
+void Package.modelName;
+void Tool.modelName;
 
 const SubscriptionSchema = new mongoose.Schema({
   user: {

@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import Subscription from "@/models/Subscription";
-import Package from "@/models/Package"; // Ensure this is imported for populate
-// If you have a Tool model, import that too because of your refPath: 'itemType'
-// import Tool from "@/models/Tool"; 
+import Package from "@/models/Package";
+import Tool from "@/models/Tool";
 
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -19,6 +18,8 @@ export async function GET(req: Request) {
   const user = session.user as any;
 
   try {
+    void Package.modelName;
+    void Tool.modelName;
     // Query the Subscription collection directly
     const subscriptions = await Subscription.find({ 
       user: user.id 

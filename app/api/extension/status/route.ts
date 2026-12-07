@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import User from "@/models/User";
+import Package from "@/models/Package";
+import Tool from "@/models/Tool";
 import Subscription from "@/models/Subscription";
 import crypto from "crypto";
 
@@ -47,6 +49,8 @@ export async function GET(req: Request) {
     }
 
     // Get active subscriptions
+    void Package.modelName;
+    void Tool.modelName;
     const subscriptions = await Subscription.find({ 
       user: uid,
       status: 'active',

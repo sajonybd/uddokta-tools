@@ -29,6 +29,7 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
     // Verify user has access to this tool before letting them trigger an update
     let hasAccess = user.role === "admin";
     if (!hasAccess) {
+      void Package.modelName;
       const subs = await Subscription.find({
         user: user.id || user._id,
         status: "active",

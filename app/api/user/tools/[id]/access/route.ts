@@ -40,6 +40,7 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
   let hasAccess = user.role === "admin";
 
   if (!hasAccess) {
+    void Package.modelName;
     const subs = await Subscription.find({
       user: user.id || user._id,
       status: "active",
