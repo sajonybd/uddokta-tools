@@ -42,6 +42,7 @@
     allowedChatIds: Array.isArray(cachedCfg?.chatIds) ? cachedCfg.chatIds : [],
     activeAccountKey: cachedCfg?.accountKey || "default",
     detectedAccountKey: "",
+    verifiedAccountKeys: new Set(),
     accessToken: "",
     targetProjectName: cachedCfg?.projectName || "",
     chatgptProjects: cachedCfg?.chatgptProjects || {},
@@ -259,10 +260,20 @@
     return Array.from(new Set(rawList.map(normalizeProjectId).filter(Boolean)));
   }
 
+  function unwrapGizmoObject(item) {
+    if (!item || typeof item !== "object") return null;
+    if (item.gizmo?.gizmo && typeof item.gizmo.gizmo === "object") return item.gizmo.gizmo;
+    if (item.resource?.gizmo?.gizmo && typeof item.resource.gizmo.gizmo === "object") return item.resource.gizmo.gizmo;
+    if (item.gizmo && typeof item.gizmo === "object") return item.gizmo;
+    if (item.resource?.gizmo && typeof item.resource.gizmo === "object") return item.resource.gizmo;
+    return item;
+  }
+
   function itemMatchesAllowedProject(item, allowedNormsArg) {
     if (!item) return false;
     const allowedNorms = Array.isArray(allowedNormsArg) ? allowedNormsArg : getAllowedProjectNorms();
     if (!allowedNorms.length) return false;
+    const nested = unwrapGizmoObject(item);
     const candidates = [
       item.id,
       item.gizmo_id,
@@ -271,8 +282,14 @@
       item.short_url,
       item.gizmo?.id,
       item.gizmo?.short_url,
+      item.gizmo?.gizmo?.id,
+      item.gizmo?.gizmo?.short_url,
       item.resource?.gizmo?.id,
       item.resource?.gizmo?.short_url,
+      item.resource?.gizmo?.gizmo?.id,
+      item.resource?.gizmo?.gizmo?.short_url,
+      nested?.id,
+      nested?.short_url,
     ];
     return candidates.some((c) => c && allowedNorms.includes(normalizeProjectId(String(c))));
   }
@@ -368,7 +385,10 @@
 
   function extractCreatedProjectFromResponse(data) {
     if (!data || typeof data !== "object") return null;
+    const gizmo = unwrapGizmoObject(data);
     const rawId =
+      gizmo?.id ||
+      data.gizmo?.gizmo?.id ||
       data.gizmo?.id ||
       data.resource?.gizmo?.id ||
       data.id ||
@@ -376,12 +396,14 @@
       "";
     if (typeof rawId === "string" && rawId.includes("g-p-")) {
       const projectId = extractRawProjectId(rawId);
-      const shortUrl = data.gizmo?.short_url || data.short_url || "";
+      const shortUrl = gizmo?.short_url || data.gizmo?.gizmo?.short_url || data.gizmo?.short_url || data.short_url || "";
       const projectUrl =
         shortUrl && shortUrl.startsWith("/g/")
           ? `https://chatgpt.com${shortUrl}`
           : buildProjectUrl(projectId);
       const name =
+        gizmo?.display?.name ||
+        data.gizmo?.gizmo?.display?.name ||
         data.gizmo?.display?.name ||
         data.display?.name ||
         state.targetProjectName ||
@@ -464,9 +486,9 @@
         let data = await response.json();
         if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
           if (data?.accessToken) state.accessToken = data.accessToken;
-          const rawAcctId = data?.user?.id || data?.user?.email || data?.id || data?.email || "";
-          if (rawAcctId) {
-            handleDetectedAccount(rawAcctId, data?.accessToken || state.accessToken);
+          const acctCandidates = [data?.user?.id, data?.user?.email, data?.id, data?.email].filter(Boolean);
+          if (acctCandidates.length) {
+            handleDetectedAccount(acctCandidates, data?.accessToken || state.accessToken);
           }
         }
         data = scrubUserIdentity(url, data);
@@ -505,9 +527,10 @@
           try {
             let data = JSON.parse(this.responseText);
             if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
-              const rawAcctId = data?.user?.id || data?.user?.email || data?.id || data?.email || "";
-              if (rawAcctId) {
-                handleDetectedAccount(rawAcctId);
+              if (data?.accessToken) state.accessToken = data.accessToken;
+              const acctCandidates = [data?.user?.id, data?.user?.email, data?.id, data?.email].filter(Boolean);
+              if (acctCandidates.length) {
+                handleDetectedAccount(acctCandidates, data?.accessToken || state.accessToken);
               }
             }
             data = scrubUserIdentity(url, data);
@@ -630,6 +653,9 @@
     state.setupDone = true;
     state.setupRunning = false;
     state.accountVerified = true;
+    if (resolved.accountKey && resolved.accountKey !== "default") {
+      state.verifiedAccountKeys.add(resolved.accountKey);
+    }
     try {
       window.sessionStorage.setItem(
         "__ubd_cfg",
@@ -661,6 +687,12 @@
     state.activeAccountKey = detectedKey || "default";
     state.setupDone = Boolean(nextProj?.projectId);
     state.setupRunning = false;
+    if (!nextProj?.projectId) {
+      state.accountVerified = false;
+      state.verifiedAccountKeys.clear();
+    } else if (state.activeAccountKey && state.activeAccountKey !== "default") {
+      state.verifiedAccountKeys.add(state.activeAccountKey);
+    }
     try {
       window.sessionStorage.setItem(
         "__ubd_cfg",
@@ -691,8 +723,27 @@
     );
   }
 
-  async function verifyProjectOnCurrentAccount(projectId, accessToken) {
+  async function verifyProjectOnCurrentAccount(projectId, accessToken, trustCurrentUrl = true) {
     if (!projectId) return false;
+    const targetNorm = normalizeProjectId(projectId);
+    if (!targetNorm) return false;
+
+    // If caller confirms account key matches and the browser is rendering this project without error, keep it
+    if (trustCurrentUrl) {
+      try {
+        const p = (window.location.pathname || "").toLowerCase();
+        if (p.includes(targetNorm)) {
+          const bodyTxt = (document.body?.innerText || "").slice(0, 600).toLowerCase();
+          if (!bodyTxt.includes("project not found") && !bodyTxt.includes("unable to load project")) {
+            return true;
+          }
+        }
+        if (document.querySelector(`a[href*="${targetNorm}"]`)) {
+          return true;
+        }
+      } catch {}
+    }
+
     try {
       const token = accessToken || state.accessToken || "";
       const deviceIdCookie = getCookieValue("oai-did");
@@ -725,11 +776,15 @@
       const data = await res.json().catch(() => null);
       if (!data) return true;
       const projects = extractProjectsFromSidebarJson(data);
-      const targetNorm = normalizeProjectId(projectId);
       if (projects.some((p) => normalizeProjectId(p.projectId) === targetNorm)) {
         return true;
       }
-      // Only treat as missing if sidebar returned complete unpaginated list
+      try {
+        if (JSON.stringify(data).toLowerCase().includes(targetNorm)) {
+          return true;
+        }
+      } catch {}
+      // Only treat as missing if sidebar returned complete unpaginated list and did not match anywhere
       if (!data.cursor) {
         return false;
       }
@@ -740,25 +795,35 @@
   }
 
   let handlingAccountCheck = false;
-  async function handleDetectedAccount(rawAcctId, accessToken) {
+  async function handleDetectedAccount(rawAcctInput, accessToken) {
     if (!isChatGptHost || !state.projectIsolationEnabled || !state.configLoaded) return;
     if (accessToken) state.accessToken = accessToken;
-    const detectedKey = hashAccountIdentifier(rawAcctId);
-    if (!detectedKey) return;
-    state.detectedAccountKey = detectedKey;
+    const rawList = Array.isArray(rawAcctInput) ? rawAcctInput : [rawAcctInput];
+    const candidateKeys = Array.from(new Set(rawList.map(hashAccountIdentifier).filter(Boolean)));
+    if (!candidateKeys.length) return;
 
-    if (state.accountVerified && state.activeAccountKey === detectedKey && state.allowedProjectId) {
+    if (
+      state.accountVerified &&
+      state.allowedProjectId &&
+      candidateKeys.some((k) => state.verifiedAccountKeys.has(k) || k === state.activeAccountKey)
+    ) {
+      candidateKeys.forEach((k) => state.verifiedAccountKeys.add(k));
       return;
     }
     if (handlingAccountCheck) return;
     handlingAccountCheck = true;
 
     try {
+      const matchedMappedKey = candidateKeys.find((k) => state.chatgptProjects?.[k]?.projectId);
+      const detectedKey = matchedMappedKey || candidateKeys[0];
+      state.detectedAccountKey = detectedKey;
+
       const mapped = state.chatgptProjects?.[detectedKey];
       if (mapped?.projectId) {
         const stillExists = await verifyProjectOnCurrentAccount(mapped.projectId, state.accessToken);
         if (stillExists) {
           state.accountVerified = true;
+          candidateKeys.forEach((k) => state.verifiedAccountKeys.add(k));
           if (normalizeProjectId(state.allowedProjectId) !== normalizeProjectId(mapped.projectId) || state.activeAccountKey !== detectedKey) {
             switchActiveAccountProject(mapped, detectedKey);
             enforceCurrentLocation();
@@ -776,10 +841,11 @@
         return;
       }
 
-      // If we currently have a legacy "default" project, verify if it belongs to this account
-      if (state.allowedProjectId && state.activeAccountKey === "default") {
-        const belongsToCurrent = await verifyProjectOnCurrentAccount(state.allowedProjectId, state.accessToken);
+      // If we have an existing allowedProjectId (legacy "default" or key mismatch), check via API whether it belongs to this account
+      if (state.allowedProjectId && (state.activeAccountKey === "default" || state.activeAccountKey !== detectedKey)) {
+        const belongsToCurrent = await verifyProjectOnCurrentAccount(state.allowedProjectId, state.accessToken, false);
         if (belongsToCurrent) {
+          candidateKeys.forEach((k) => state.verifiedAccountKeys.add(k));
           notifyProjectResolved({
             accountKey: detectedKey,
             projectId: state.allowedProjectId,
@@ -788,7 +854,9 @@
           });
           return;
         }
-        window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: "default" } }));
+        if (state.activeAccountKey === "default") {
+          window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: "default" } }));
+        }
       }
 
       // Active account changed (or no project for this account yet) -> clear old account project & initialize fresh one
@@ -799,6 +867,7 @@
       }
 
       state.accountVerified = true;
+      candidateKeys.forEach((k) => state.verifiedAccountKeys.add(k));
       await ensureUserProject();
     } finally {
       handlingAccountCheck = false;
@@ -817,10 +886,21 @@
             : [];
     const results = [];
     for (const item of list) {
-      const gizmo = item?.gizmo || item?.resource?.gizmo || item;
-      const id = gizmo?.id || item?.id;
-      const name = gizmo?.display?.name || item?.display?.name || item?.name || "";
-      const shortUrl = gizmo?.short_url || item?.short_url || "";
+      const gizmo = unwrapGizmoObject(item);
+      const id = gizmo?.id || item?.gizmo?.gizmo?.id || item?.gizmo?.id || item?.id;
+      const name =
+        gizmo?.display?.name ||
+        item?.gizmo?.gizmo?.display?.name ||
+        item?.gizmo?.display?.name ||
+        item?.display?.name ||
+        item?.name ||
+        "";
+      const shortUrl =
+        gizmo?.short_url ||
+        item?.gizmo?.gizmo?.short_url ||
+        item?.gizmo?.short_url ||
+        item?.short_url ||
+        "";
       if (typeof id === "string" && id.includes("g-p-")) {
         results.push({
           projectId: extractRawProjectId(id),
@@ -1010,22 +1090,24 @@
         return;
       }
 
-      const rawAcctId = sessionJson?.user?.id || sessionJson?.user?.email || "";
-      if (rawAcctId) {
-        const detectedKey = hashAccountIdentifier(rawAcctId);
-        state.detectedAccountKey = detectedKey;
-        state.activeAccountKey = detectedKey;
-        const mapped = state.chatgptProjects?.[detectedKey];
+      const acctCandidates = [sessionJson?.user?.id, sessionJson?.user?.email].filter(Boolean);
+      const candKeys = Array.from(new Set(acctCandidates.map(hashAccountIdentifier).filter(Boolean)));
+      if (candKeys.length) {
+        const matchedKey = candKeys.find((k) => state.chatgptProjects?.[k]?.projectId) || candKeys[0];
+        state.detectedAccountKey = matchedKey;
+        state.activeAccountKey = matchedKey;
+        candKeys.forEach((k) => state.verifiedAccountKeys.add(k));
+        const mapped = state.chatgptProjects?.[matchedKey];
         if (mapped?.projectId) {
           const valid = await verifyProjectOnCurrentAccount(mapped.projectId, accessToken);
           if (valid) {
             state.setupRunning = false;
-            switchActiveAccountProject(mapped, detectedKey);
+            switchActiveAccountProject(mapped, matchedKey);
             enforceCurrentLocation();
             return;
           }
-          delete state.chatgptProjects[detectedKey];
-          window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: detectedKey } }));
+          delete state.chatgptProjects[matchedKey];
+          window.dispatchEvent(new CustomEvent("UDDOKTABD_PROJECT_STALE", { detail: { accountKey: matchedKey } }));
         }
       }
 
@@ -1197,9 +1279,9 @@
         .then((r) => (r && r.ok ? r.json() : null))
         .then((sess) => {
           if (sess?.accessToken) state.accessToken = sess.accessToken;
-          const rawAcctId = sess?.user?.id || sess?.user?.email || "";
-          if (rawAcctId) {
-            return handleDetectedAccount(rawAcctId, sess?.accessToken || "");
+          const acctCandidates = [sess?.user?.id, sess?.user?.email].filter(Boolean);
+          if (acctCandidates.length) {
+            return handleDetectedAccount(acctCandidates, sess?.accessToken || "");
           }
           if (state.allowedProjectId) {
             enforceCurrentLocation();
