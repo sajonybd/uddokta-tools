@@ -4,7 +4,7 @@
   "manifest_version": 3,
   "name": "UddoktaBD Premium Tools",
   "description": "Securely synchronizes ChatGPT session layers directly from the UddoktaBD user dashboard.",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "permissions": [
     "cookies",
     "scripting",
