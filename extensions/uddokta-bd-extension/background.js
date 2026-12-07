@@ -1125,7 +1125,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ]);
       sendResponse({
         ok: true,
-        version: chrome.runtime.getManifest()?.version || "2.1.1",
+        version: chrome.runtime.getManifest()?.version || "2.1.2",
         id: selfInfo.extId,
         installType: selfInfo.installType,
         isOfficial: selfInfo.isOfficial,
@@ -1539,7 +1539,7 @@ if (chrome.runtime.onMessageExternal) {
         ]);
         sendResponse({
           type: "PONG",
-          version: chrome.runtime.getManifest()?.version || "2.1.1",
+          version: chrome.runtime.getManifest()?.version || "2.1.2",
           id: selfInfo.extId,
           installType: selfInfo.installType,
           isOfficial: selfInfo.isOfficial,
