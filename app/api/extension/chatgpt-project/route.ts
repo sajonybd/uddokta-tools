@@ -62,7 +62,7 @@ export async function POST(req: Request) {
           $addToSet: { chatIds: chatId.trim() },
           $set: { updatedAt: new Date() },
         },
-        { new: true }
+        { returnDocument: "after" }
       );
       if (existing) {
         return NextResponse.json({
@@ -103,7 +103,7 @@ export async function POST(req: Request) {
             $addToSet: { projectIds: cleanProjectId },
             $set: { updatedAt: new Date() },
           },
-          { new: true }
+          { returnDocument: "after" }
         );
         return NextResponse.json({
           ok: true,
@@ -138,7 +138,7 @@ export async function POST(req: Request) {
           createdAt: new Date(),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     return NextResponse.json({

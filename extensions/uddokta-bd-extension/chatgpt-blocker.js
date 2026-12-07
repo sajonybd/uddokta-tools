@@ -13,6 +13,8 @@
   let allowedProjectUrl = "";
   let isolationEnabled = isChatGptHost;
   let shieldEl = null;
+  const savedProjectKeys = new Set();
+  const clearedStaleKeys = new Set();
 
   function getNewChatTargetUrl() {
     const p = window.location.pathname || "";
@@ -246,16 +248,20 @@
     }
     updateProjectStyle();
 
-    try {
-      chrome.runtime.sendMessage({
-        type: "SAVE_CHATGPT_PROJECT",
-        accountKey: proj.accountKey || currentConfig?.chatgptProject?.accountKey || "default",
-        projectId: proj.newProjectId || proj.projectId,
-        projectUrl: proj.newProjectUrl || proj.projectUrl,
-        projectName: proj.newProjectName || proj.projectName || currentConfig?.chatgptProject?.projectName || "UBD-Workspace",
-        addOnly: Boolean(proj.addOnly),
-      });
-    } catch {}
+    const saveKey = `${proj.accountKey || currentConfig?.chatgptProject?.accountKey || "default"}:${normalizeProjectId(proj.newProjectId || proj.projectId)}`;
+    if (!savedProjectKeys.has(saveKey)) {
+      savedProjectKeys.add(saveKey);
+      try {
+        chrome.runtime.sendMessage({
+          type: "SAVE_CHATGPT_PROJECT",
+          accountKey: proj.accountKey || currentConfig?.chatgptProject?.accountKey || "default",
+          projectId: proj.newProjectId || proj.projectId,
+          projectUrl: proj.newProjectUrl || proj.projectUrl,
+          projectName: proj.newProjectName || proj.projectName || currentConfig?.chatgptProject?.projectName || "UBD-Workspace",
+          addOnly: Boolean(proj.addOnly),
+        });
+      } catch {}
+    }
 
     if (isOnAllowedProjectPage()) {
       removeWorkspaceShield();
@@ -308,18 +314,23 @@
 
   window.addEventListener("UDDOKTABD_PROJECT_STALE", (event) => {
     const staleKey = event?.detail?.accountKey || currentConfig?.chatgptProject?.accountKey || "default";
+    const staleNormAtTrigger = allowedNorm;
     allowedNorm = "";
     allowedNorms = [];
     allowedChatIds = [];
     allowedProjectUrl = "";
     updateProjectStyle();
     showWorkspaceShield("Refreshing your private workspace...");
-    try {
-      chrome.runtime.sendMessage({
-        type: "CLEAR_CHATGPT_PROJECT",
-        accountKey: staleKey,
-      });
-    } catch {}
+    const dedupKey = `${staleKey}:${staleNormAtTrigger || "none"}`;
+    if (!clearedStaleKeys.has(dedupKey)) {
+      clearedStaleKeys.add(dedupKey);
+      try {
+        chrome.runtime.sendMessage({
+          type: "CLEAR_CHATGPT_PROJECT",
+          accountKey: staleKey,
+        });
+      } catch {}
+    }
   });
 
   window.addEventListener("UDDOKTABD_UNAUTHENTICATED", () => {

@@ -453,7 +453,7 @@
       isChatGptHost &&
       state.projectIsolationEnabled &&
       method === "POST" &&
-      (url.includes("/backend-api/gizmos") || url.includes("/backend-api/projects")) &&
+      /\/backend-api\/(gizmos(\/snorlax)?|projects)\/?(\?|$)/.test(url) &&
       response.ok
     ) {
       try {
@@ -461,7 +461,10 @@
         const createdJson = await cloned.json();
         const created = extractCreatedProjectFromResponse(createdJson);
         if (created) {
-          notifyProjectResolved({ ...created, addOnly: Boolean(state.allowedProjectId) });
+          const alreadyOwned = getAllowedProjectNorms().includes(normalizeProjectId(created.projectId));
+          if (!alreadyOwned) {
+            notifyProjectResolved({ ...created, addOnly: Boolean(state.allowedProjectId) });
+          }
         }
       } catch {}
     }
