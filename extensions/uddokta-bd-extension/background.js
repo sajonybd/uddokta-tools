@@ -304,88 +304,103 @@ async function setIndexedDB(tabId, indexedDbData) {
   });
 }
 
+async function handleApplyToolAccess(payload) {
+  const selfInfo = await getSelfExtensionSecurityInfo();
+  const isLocalBackend = BACKEND_URL.includes("localhost") || BACKEND_URL.includes("127.0.0.1");
+  if (payload?.extensionConfig?.requireOfficialExtension && !isLocalBackend && !selfInfo.isOfficial) {
+    return {
+      ok: false,
+      error: "Official Extension Required: Developer-mode or locally edited extensions are blocked. Please install the official extension from Chrome Web Store.",
+    };
+  }
+
+  const hostile = await scanForHostileExtensions();
+  if (hostile) {
+    return {
+      ok: false,
+      error: `Security Policy Violation: You cannot launch tools while '${hostile.name}' is installed. Please remove it and try again.`,
+    };
+  }
+
+  payload = payload || {};
+  let targetUrl = payload.targetUrl;
+  const loginMethod = payload.loginMethod || "none";
+  const loginData = payload.loginData;
+
+  if (!targetUrl) {
+    throw new Error("Missing target URL");
+  }
+
+  if (!getOrigin(targetUrl)) {
+    throw new Error("Invalid target URL");
+  }
+
+  if (payload.extensionConfig) {
+    await applyAndSaveExtensionConfig(payload.extensionConfig);
+    await chrome.storage.local.set({
+      uddoktabd_last_sync: Date.now(),
+      uddoktabd_sync_status: "synced",
+    });
+  }
+
+  // If launching ChatGPT and user already has an assigned project, open it directly
+  const isChatGptLaunch = urlMatchesDomain(targetUrl, ["chatgpt.com"]);
+  const activeConfig = payload.extensionConfig || (await getStoredExtensionConfig());
+  if (
+    isChatGptLaunch &&
+    activeConfig?.projectIsolationEnabled !== false &&
+    activeConfig?.chatgptProject?.projectUrl
+  ) {
+    try {
+      const parsedTarget = new URL(targetUrl);
+      if (parsedTarget.pathname === "/" || parsedTarget.pathname === "") {
+        targetUrl = activeConfig.chatgptProject.projectUrl;
+      }
+    } catch {}
+  }
+
+  // Clear existing site data without relying on a fully loaded tab.
+  try {
+    await clearSiteDataForTarget(targetUrl);
+  } catch {
+    // Fallback: cookies at least.
+    await clearCookiesForTarget(targetUrl);
+  }
+
+  // Cookies-only flow: avoid waiting for tab "complete" (slow sites can exceed 15s).
+  if (loginMethod === "cookies") {
+    await setCookies(targetUrl, loginData);
+    await chrome.tabs.create({ url: targetUrl, active: true });
+    return { ok: true };
+  }
+
+  const newTab = await chrome.tabs.create({ url: targetUrl, active: true });
+  if (!newTab?.id) {
+    throw new Error("Failed to create target tab");
+  }
+
+  // For localStorage/IndexedDB injection we still prefer a loaded document, but allow more time.
+  await waitForTabComplete(newTab.id, 60000);
+
+  if (loginMethod === "cookies") {
+    await setCookies(targetUrl, loginData);
+  } else if (loginMethod === "localstorage") {
+    await setLocalStorage(newTab.id, loginData);
+  } else if (loginMethod === "indexeddb") {
+    await setIndexedDB(newTab.id, loginData);
+  }
+
+  await chrome.tabs.reload(newTab.id);
+  return { ok: true };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.type !== "APPLY_TOOL_ACCESS") return false;
 
   (async () => {
     try {
-      const hostile = await scanForHostileExtensions();
-      if (hostile) {
-         sendResponse({ ok: false, error: `Security Policy Violation: You cannot launch tools while '${hostile.name}' is installed. Please remove it and try again.` });
-         return;
-      }
-
-      const payload = message.payload || {};
-      let targetUrl = payload.targetUrl;
-      const loginMethod = payload.loginMethod || "none";
-      const loginData = payload.loginData;
-
-      if (!targetUrl) {
-        throw new Error("Missing target URL");
-      }
-
-      if (!getOrigin(targetUrl)) {
-        throw new Error("Invalid target URL");
-      }
-
-      if (payload.extensionConfig) {
-        await applyAndSaveExtensionConfig(payload.extensionConfig);
-        await chrome.storage.local.set({
-          uddoktabd_last_sync: Date.now(),
-          uddoktabd_sync_status: "synced",
-        });
-      }
-
-      // If launching ChatGPT and user already has an assigned project, open it directly
-      const isChatGptLaunch = urlMatchesDomain(targetUrl, ["chatgpt.com"]);
-      const activeConfig = payload.extensionConfig || (await getStoredExtensionConfig());
-      if (
-        isChatGptLaunch &&
-        activeConfig?.projectIsolationEnabled !== false &&
-        activeConfig?.chatgptProject?.projectUrl
-      ) {
-        try {
-          const parsedTarget = new URL(targetUrl);
-          if (parsedTarget.pathname === "/" || parsedTarget.pathname === "") {
-            targetUrl = activeConfig.chatgptProject.projectUrl;
-          }
-        } catch {}
-      }
-
-      // Clear existing site data without relying on a fully loaded tab.
-      try {
-        await clearSiteDataForTarget(targetUrl);
-      } catch {
-        // Fallback: cookies at least.
-        await clearCookiesForTarget(targetUrl);
-      }
-
-      // Cookies-only flow: avoid waiting for tab "complete" (slow sites can exceed 15s).
-      if (loginMethod === "cookies") {
-        await setCookies(targetUrl, loginData);
-        await chrome.tabs.create({ url: targetUrl, active: true });
-        sendResponse({ ok: true });
-        return;
-      }
-
-      const newTab = await chrome.tabs.create({ url: targetUrl, active: true });
-      if (!newTab?.id) {
-        throw new Error("Failed to create target tab");
-      }
-
-      // For localStorage/IndexedDB injection we still prefer a loaded document, but allow more time.
-      await waitForTabComplete(newTab.id, 60000);
-
-      if (loginMethod === "cookies") {
-        await setCookies(targetUrl, loginData);
-      } else if (loginMethod === "localstorage") {
-        await setLocalStorage(newTab.id, loginData);
-      } else if (loginMethod === "indexeddb") {
-        await setIndexedDB(newTab.id, loginData);
-      }
-
-      await chrome.tabs.reload(newTab.id);
-      sendResponse({ ok: true });
+      const result = await handleApplyToolAccess(message.payload);
+      sendResponse(result);
     } catch (error) {
       sendResponse({ ok: false, error: error?.message || "Failed to apply tool access data" });
     }
@@ -716,6 +731,78 @@ chrome.storage.local.get("uddoktabd_backend_url").then((res) => {
   }
 });
 let currentDeviceId = null;
+const OFFICIAL_EXTENSION_ID = "naolbfdgjgfehcjeojagkoipnbokgjni";
+
+async function getSelfExtensionSecurityInfo() {
+  let selfInfo = null;
+  try {
+    if (chrome.management?.getSelf) {
+      selfInfo = await chrome.management.getSelf();
+    }
+  } catch {}
+  const extId = selfInfo?.id || chrome.runtime.id;
+  const installType = selfInfo?.installType || "unknown";
+  const isOfficial = extId === OFFICIAL_EXTENSION_ID && installType !== "development";
+  return { extId, installType, isOfficial };
+}
+
+const VPN_EXTENSION_PATTERNS = [
+  /\bvpn\b/i,
+  /nordvpn/i,
+  /expressvpn/i,
+  /surfshark/i,
+  /proton\s?vpn/i,
+  /urban\s?vpn/i,
+  /hola\s?vpn/i,
+  /browsec/i,
+  /veepn/i,
+  /touch\s?vpn/i,
+  /setupvpn/i,
+  /zenmate/i,
+  /windscribe/i,
+  /tunnelbear/i,
+  /cyberghost/i,
+  /private internet access/i,
+  /mullvad/i,
+  /hotspot\s?shield/i,
+  /betternet/i,
+  /hide\.?me/i,
+  /planet\s?vpn/i,
+  /1clickvpn/i,
+  /adguard\s?vpn/i,
+  /switchyomega/i,
+  /foxyproxy/i,
+  /proxy\s?(helper|manager|switcher|vpn)/i,
+];
+
+async function scanForVpnExtensions() {
+  const vpnExtensions = [];
+  try {
+    if (chrome.management?.getAll) {
+      const extensions = await chrome.management.getAll();
+      for (const ext of extensions) {
+        if (!ext || !ext.enabled || ext.id === chrome.runtime.id) continue;
+        const text = `${ext.name || ""} ${ext.shortName || ""} ${ext.description || ""}`;
+        if (VPN_EXTENSION_PATTERNS.some((p) => p.test(text))) {
+          vpnExtensions.push({ id: ext.id, name: ext.name || ext.shortName || "VPN Extension" });
+        }
+      }
+    }
+  } catch {}
+
+  let proxyHijacked = false;
+  try {
+    if (chrome.proxy?.settings?.get) {
+      const proxyState = await chrome.proxy.settings.get({});
+      if (proxyState?.levelOfControl === "controlled_by_other_extension") {
+        proxyHijacked = true;
+      }
+    }
+  } catch {}
+
+  return { vpnExtensions, proxyHijacked };
+}
+
 // Known extension IDs of hostile cookie scrapers / editors / header modifiers
 const HOSTILE_EXTENSION_IDS = [
   "hlkenndednhfkekhgcdicdfddnkalmdm", // Cookie-Editor (Official moustachauve)
@@ -935,7 +1022,12 @@ async function performSync() {
     chrome.runtime.setUninstallURL(`${BACKEND_URL}/api/extension/uninstalled?did=${currentDeviceId}&uid=${currentUserId}`);
   }
 
-  const hostile = await scanForHostileExtensions();
+  const [hostile, selfInfo, vpnWarnings] = await Promise.all([
+    scanForHostileExtensions(),
+    getSelfExtensionSecurityInfo(),
+    scanForVpnExtensions(),
+  ]);
+  await chrome.storage.local.set({ uddoktabd_vpn_warnings: vpnWarnings });
   const logs = storage.uddoktabd_offline_logs || [];
   
   if (hostile) {
@@ -958,6 +1050,8 @@ async function performSync() {
         uid: currentUserId,
         deviceId: currentDeviceId,
         version: chrome.runtime.getManifest().version,
+        extensionId: selfInfo.extId,
+        installType: selfInfo.installType,
         logs: logs
       })
     });
@@ -1023,14 +1117,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "UDDOKTABD_HEARTBEAT") {
     sendResponse({ ok: true, active: true });
     return true;
+  } else if (message.type === "GET_PING_INFO") {
+    (async () => {
+      const [selfInfo, vpnWarnings] = await Promise.all([
+        getSelfExtensionSecurityInfo(),
+        scanForVpnExtensions(),
+      ]);
+      sendResponse({
+        ok: true,
+        version: chrome.runtime.getManifest()?.version || "2.1.1",
+        id: selfInfo.extId,
+        installType: selfInfo.installType,
+        isOfficial: selfInfo.isOfficial,
+        vpnWarnings,
+      });
+    })();
+    return true;
   } else if (message.type === "GET_EXTENSION_STATUS") {
     (async () => {
       try {
-        const storage = await chrome.storage.local.get([
-          "uddoktabd_user_id",
-          "uddoktabd_extension_config",
-          "uddoktabd_last_sync",
-          "uddoktabd_sync_status",
+        const [storage, selfInfo, vpnWarnings] = await Promise.all([
+          chrome.storage.local.get([
+            "uddoktabd_user_id",
+            "uddoktabd_extension_config",
+            "uddoktabd_last_sync",
+            "uddoktabd_sync_status",
+          ]),
+          getSelfExtensionSecurityInfo(),
+          scanForVpnExtensions(),
         ]);
         const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
         let proxyControlled = false;
@@ -1043,6 +1157,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({
           ok: true,
           isAdmin: Boolean(config?.isAdmin),
+          extensionId: selfInfo.extId,
+          installType: selfInfo.installType,
+          isOfficial: selfInfo.isOfficial,
+          vpnWarnings,
           synced: Boolean(storage.uddoktabd_user_id && storage.uddoktabd_last_sync),
           userId: storage.uddoktabd_user_id || null,
           lastSyncAt: storage.uddoktabd_last_sync || null,
@@ -1063,11 +1181,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       try {
         await performSync();
-        const storage = await chrome.storage.local.get([
-          "uddoktabd_user_id",
-          "uddoktabd_extension_config",
-          "uddoktabd_last_sync",
-          "uddoktabd_sync_status",
+        const [storage, selfInfo, vpnWarnings] = await Promise.all([
+          chrome.storage.local.get([
+            "uddoktabd_user_id",
+            "uddoktabd_extension_config",
+            "uddoktabd_last_sync",
+            "uddoktabd_sync_status",
+          ]),
+          getSelfExtensionSecurityInfo(),
+          scanForVpnExtensions(),
         ]);
         const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
         let proxyControlled = false;
@@ -1091,6 +1213,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({
           ok: true,
           isAdmin: Boolean(config?.isAdmin),
+          extensionId: selfInfo.extId,
+          installType: selfInfo.installType,
+          isOfficial: selfInfo.isOfficial,
+          vpnWarnings,
           synced: Boolean(storage.uddoktabd_user_id && storage.uddoktabd_last_sync),
           syncStatus: storage.uddoktabd_sync_status || "not_synced",
           lastSyncAt: storage.uddoktabd_last_sync || null,
@@ -1192,9 +1318,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   } else if (message.type === "GET_CHATGPT_CONFIG") {
     (async () => {
-      const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+      const [storage, vpnWarnings] = await Promise.all([
+        chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_extension_config"]),
+        scanForVpnExtensions(),
+      ]);
       const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
-      sendResponse({ ok: true, userId: storage.uddoktabd_user_id || null, config });
+      sendResponse({ ok: true, userId: storage.uddoktabd_user_id || null, config, vpnWarnings });
     })();
     return true;
   } else if (message.type === "SAVE_CHATGPT_PROJECT") {
@@ -1384,5 +1513,72 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 setupSecurity();
+
+// Direct external bridge from authorized dashboard origins (used to enforce official extension ID)
+if (chrome.runtime.onMessageExternal) {
+  chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+    const senderUrl = sender?.url || "";
+    const isAuthorizedSender =
+      senderUrl.startsWith("https://tools.uddoktabd.com/") ||
+      /^http:\/\/localhost(:\d+)?\//.test(senderUrl);
+    if (!isAuthorizedSender || !message) {
+      sendResponse({ ok: false, error: "Unauthorized sender" });
+      return false;
+    }
+
+    if (message.origin && (message.origin.includes("localhost") || message.origin.includes("uddoktabd.com"))) {
+      BACKEND_URL = message.origin;
+      chrome.storage.local.set({ uddoktabd_backend_url: message.origin });
+    }
+
+    if (message.type === "PING") {
+      (async () => {
+        const [selfInfo, vpnWarnings] = await Promise.all([
+          getSelfExtensionSecurityInfo(),
+          scanForVpnExtensions(),
+        ]);
+        sendResponse({
+          type: "PONG",
+          version: chrome.runtime.getManifest()?.version || "2.1.1",
+          id: selfInfo.extId,
+          installType: selfInfo.installType,
+          isOfficial: selfInfo.isOfficial,
+          vpnWarnings,
+        });
+      })();
+      return true;
+    }
+
+    if (message.type === "REGISTER_USER_ID") {
+      chrome.storage.local.set({ uddoktabd_user_id: message.userId });
+      if (currentDeviceId) {
+        chrome.runtime.setUninstallURL(`${BACKEND_URL}/api/extension/uninstalled?did=${currentDeviceId}&uid=${message.userId}`);
+      }
+      performSync();
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.type === "LOGOUT") {
+      chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+      purgeAllToolData().then(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (message.type === "APPLY_TOOL_ACCESS") {
+      (async () => {
+        try {
+          const result = await handleApplyToolAccess(message.payload);
+          sendResponse(result);
+        } catch (error) {
+          sendResponse({ ok: false, error: error?.message || "Failed to apply tool access data" });
+        }
+      })();
+      return true;
+    }
+
+    return false;
+  });
+}
 
 

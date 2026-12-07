@@ -225,6 +225,44 @@
     );
   }
 
+  function showVpnWarningBanner(vpnWarnings) {
+    const vpns = Array.isArray(vpnWarnings?.vpnExtensions) ? vpnWarnings.vpnExtensions : [];
+    const hijacked = Boolean(vpnWarnings?.proxyHijacked);
+    if (!vpns.length && !hijacked) return;
+    if (document.getElementById("ubd-vpn-warning-banner")) return;
+
+    const names = vpns.map((v) => v?.name).filter(Boolean).join(", ");
+    const banner = document.createElement("div");
+    banner.id = "ubd-vpn-warning-banner";
+    banner.setAttribute(
+      "style",
+      "position:fixed;top:12px;right:12px;z-index:2147483646;max-width:380px;background:#451a03;color:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:12px 14px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;line-height:1.45;box-shadow:0 10px 25px rgba(0,0,0,0.4);"
+    );
+    const title = document.createElement("div");
+    title.style.fontWeight = "700";
+    title.style.color = "#fcd34d";
+    title.style.marginBottom = "4px";
+    title.textContent = "VPN / Proxy Extension Detected";
+
+    const msg = document.createElement("div");
+    msg.textContent = names
+      ? `Detected: ${names}. Please uninstall or disable VPN extensions to prevent ChatGPT session logouts and proxy conflicts.`
+      : "Another browser extension is controlling your proxy settings. Please uninstall or disable conflicting VPN/proxy extensions.";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.textContent = "Dismiss";
+    closeBtn.setAttribute(
+      "style",
+      "margin-top:8px;padding:4px 10px;border-radius:6px;border:1px solid #d97706;background:#78350f;color:#fef3c7;cursor:pointer;font-size:11px;font-weight:600;"
+    );
+    closeBtn.addEventListener("click", () => banner.remove());
+
+    banner.appendChild(title);
+    banner.appendChild(msg);
+    banner.appendChild(closeBtn);
+    document.documentElement.appendChild(banner);
+  }
+
   try {
     chrome.runtime.sendMessage({ type: "GET_CHATGPT_CONFIG" }, (res) => {
       if (chrome.runtime.lastError || !res?.ok) {
@@ -232,6 +270,9 @@
         return;
       }
       pushConfigToMainWorld(res.config, res.userId);
+      if (res.vpnWarnings) {
+        showVpnWarningBanner(res.vpnWarnings);
+      }
     });
   } catch {}
 

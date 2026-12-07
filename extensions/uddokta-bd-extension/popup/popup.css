@@ -276,3 +276,28 @@ body {
 .secondary-btn.danger-outline:hover {
   background-color: #fef2f2;
 }
+
+.vpn-warning-card {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vpn-warning-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #b45309;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.vpn-warning-text {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #78350f;
+}

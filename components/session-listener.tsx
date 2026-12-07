@@ -3,7 +3,7 @@
 import { useSession } from "next-auth/react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ShieldAlert, LogOut } from "lucide-react";
+import { ShieldAlert, LogOut, AlertTriangle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleSecureLogout } from "@/lib/client-utils";
 
@@ -15,6 +15,9 @@ export function SessionListener() {
 
   const [revokedSession, setRevokedSession] = useState(false);
   const [revokedCountdown, setRevokedCountdown] = useState(10);
+  const [vpnWarningNames, setVpnWarningNames] = useState<string[]>([]);
+  const [proxyHijacked, setProxyHijacked] = useState(false);
+  const [vpnDismissed, setVpnDismissed] = useState(false);
 
   useEffect(() => {
     if ((session as any)?.error === "SessionRevoked") {
@@ -34,8 +37,62 @@ export function SessionListener() {
 
     if (session?.user && (session.user as any).id) {
       window.postMessage({ type: "UDDOKTABD_REGISTER_USER", userId: (session.user as any).id }, "*");
+      try {
+        if ((window as any).chrome?.runtime?.sendMessage) {
+          (window as any).chrome.runtime.sendMessage(
+            "naolbfdgjgfehcjeojagkoipnbokgjni",
+            { type: "REGISTER_USER_ID", userId: (session.user as any).id, origin: window.location.origin },
+            () => {
+              void (window as any).chrome?.runtime?.lastError;
+            }
+          );
+        }
+      } catch {}
     }
   }, [session]);
+
+  // Listen for VPN / Proxy conflict warnings reported by the extension
+  useEffect(() => {
+    const applyWarnings = (vpnWarnings: any) => {
+      const names = Array.isArray(vpnWarnings?.vpnExtensions)
+        ? vpnWarnings.vpnExtensions.map((v: any) => v?.name).filter(Boolean)
+        : [];
+      const hijacked = Boolean(vpnWarnings?.proxyHijacked);
+      if (names.length > 0 || hijacked) {
+        setVpnWarningNames(names);
+        setProxyHijacked(hijacked);
+      } else {
+        setVpnWarningNames([]);
+        setProxyHijacked(false);
+      }
+    };
+
+    const handler = (event: MessageEvent) => {
+      if (event.source !== window || !event.data) return;
+      if (event.data.type === "UDDOKTABD_EXTENSION_READY" && event.data.vpnWarnings) {
+        applyWarnings(event.data.vpnWarnings);
+      }
+    };
+
+    window.addEventListener("message", handler);
+    window.postMessage({ type: "UDDOKTABD_EXTENSION_PING", requestId: `sl-${Date.now()}` }, "*");
+
+    try {
+      if ((window as any).chrome?.runtime?.sendMessage) {
+        (window as any).chrome.runtime.sendMessage(
+          "naolbfdgjgfehcjeojagkoipnbokgjni",
+          { type: "PING" },
+          (res: any) => {
+            if (!(window as any).chrome?.runtime?.lastError && res?.vpnWarnings) {
+              applyWarnings(res.vpnWarnings);
+            }
+          }
+        );
+      }
+    } catch {}
+
+    return () => window.removeEventListener("message", handler);
+  }, []);
 
   // Countdown timer for session revoked modal
   useEffect(() => {
@@ -157,6 +214,34 @@ export function SessionListener() {
             <LogOut className="w-4 h-4" />
             Back to Login
           </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!vpnDismissed && (vpnWarningNames.length > 0 || proxyHijacked)) {
+    return (
+      <div className="fixed bottom-4 right-4 z-[9990] max-w-md rounded-xl border border-amber-500/50 bg-amber-950/95 text-amber-50 p-4 shadow-2xl backdrop-blur">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="flex-1 text-xs leading-relaxed">
+            <div className="font-semibold text-sm text-amber-200 mb-1">
+              VPN / Proxy Extension Detected
+            </div>
+            <p className="text-amber-100/90">
+              {vpnWarningNames.length > 0
+                ? `Detected: ${vpnWarningNames.join(", ")}. Please disable or uninstall VPN/proxy extensions to avoid ChatGPT session logouts and proxy conflicts.`
+                : "Another browser extension is controlling your proxy settings. Please disable or uninstall it to avoid session issues."}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss VPN warning"
+            onClick={() => setVpnDismissed(true)}
+            className="text-amber-300 hover:text-white p-1"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       </div>
     );

@@ -136,6 +136,10 @@ const SettingSchema = new mongoose.Schema({
     type: String,
     default: "2.1.0",
   },
+  requireOfficialExtension: {
+    type: Boolean,
+    default: false,
+  },
   updatedAt: {
     type: Date,
     default: Date.now,
@@ -228,6 +232,7 @@ if (mongoose.models.Setting) {
       chatgptProxyPassword: { type: String, default: "" },
       chatgptProjectIsolationEnabled: { type: Boolean, default: true },
       minExtensionVersion: { type: String, default: "2.1.0" },
+      requireOfficialExtension: { type: Boolean, default: false },
     });
   }
 

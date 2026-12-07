@@ -5,6 +5,7 @@ export const DEFAULT_EXTENSION_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
 export const DEFAULT_MIN_EXTENSION_VERSION = "2.1.0";
+export const OFFICIAL_EXTENSION_ID = "naolbfdgjgfehcjeojagkoipnbokgjni";
 
 export function compareSemver(a?: string | null, b?: string | null): number {
   if (!a || typeof a !== "string") return -1;
@@ -112,6 +113,7 @@ export async function getExtensionConfigForUser({
       typeof s?.minExtensionVersion === "string" && s.minExtensionVersion.trim().length > 0
         ? s.minExtensionVersion.trim()
         : DEFAULT_MIN_EXTENSION_VERSION,
+    requireOfficialExtension: Boolean(s?.requireOfficialExtension),
     userAgent:
       typeof s?.extensionUserAgent === "string" && s.extensionUserAgent.trim().length > 0
         ? s.extensionUserAgent.trim()

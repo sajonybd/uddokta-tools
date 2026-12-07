@@ -12,6 +12,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const copyCookiesBtn = document.getElementById('copy-cookies-btn');
   const clearTabBtn = document.getElementById('clear-tab-btn');
   const adminCookieResultEl = document.getElementById('admin-cookie-result');
+  const vpnWarningCardEl = document.getElementById('vpn-warning-card');
+  const vpnWarningTextEl = document.getElementById('vpn-warning-text');
+  const openExtensionsBtn = document.getElementById('open-extensions-btn');
 
   // Dynamically display version from manifest.json
   if (versionEl && chrome.runtime?.getManifest) {
@@ -19,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const manifest = chrome.runtime.getManifest();
       versionEl.textContent = `v${manifest.version}`;
     } catch (e) {
-      versionEl.textContent = 'v2.1.0';
+      versionEl.textContent = 'v2.1.1';
     }
   }
 
@@ -63,6 +66,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (adminCardEl) {
       adminCardEl.style.display = res.isAdmin ? 'flex' : 'none';
+    }
+    if (vpnWarningCardEl && vpnWarningTextEl) {
+      const vpns = Array.isArray(res.vpnWarnings?.vpnExtensions) ? res.vpnWarnings.vpnExtensions : [];
+      const hijacked = Boolean(res.vpnWarnings?.proxyHijacked);
+      if (vpns.length > 0 || hijacked) {
+        const names = vpns.map((v) => v.name).filter(Boolean).join(', ');
+        vpnWarningTextEl.textContent = names
+          ? `Detected: ${names}. Please uninstall or disable VPN extensions to avoid ChatGPT session logouts and proxy conflicts.`
+          : 'Another extension is controlling your browser proxy. Please uninstall or disable conflicting VPN/proxy extensions.';
+        vpnWarningCardEl.style.display = 'flex';
+      } else {
+        vpnWarningCardEl.style.display = 'none';
+      }
     }
   }
 
@@ -164,6 +180,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   
+  if (openExtensionsBtn) {
+    openExtensionsBtn.addEventListener('click', () => {
+      chrome.tabs.create({ url: 'chrome://extensions' });
+    });
+  }
+
   if (openToolsBtn) {
     openToolsBtn.addEventListener('click', () => {
       chrome.tabs.create({ url: 'https://tools.uddoktabd.com/dashboard' });

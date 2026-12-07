@@ -10,10 +10,26 @@ interface ToolAccessLauncherProps {
   loginMethod?: string;
 }
 
+type VpnWarnings = {
+  vpnExtensions?: Array<{ id: string; name: string }>;
+  proxyHijacked?: boolean;
+};
+
+type ExtCheckResult = {
+  installed: boolean;
+  version: string | null;
+  id: string | null;
+  installType: string | null;
+  viaExternal: boolean;
+  unofficialDetected?: boolean;
+  vpnWarnings?: VpnWarnings | null;
+};
+
 type AccessResponse = {
   targetUrl: string;
   loginMethod: "none" | "cookies" | "localstorage" | "indexeddb" | "cloud";
   minExtensionVersion?: string;
+  requireOfficialExtension?: boolean;
   loginData: any;
   extensionConfig?: any;
 };
@@ -81,6 +97,17 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
   useEffect(() => {
     if (session?.user?.id) {
       window.postMessage({ type: "UDDOKTABD_REGISTER_USER", userId: session.user.id }, "*");
+      try {
+        if (window.chrome?.runtime?.sendMessage) {
+          window.chrome.runtime.sendMessage(
+            OFFICIAL_EXTENSION_ID,
+            { type: "REGISTER_USER_ID", userId: session.user.id, origin: window.location.origin },
+            () => {
+              void window.chrome?.runtime?.lastError;
+            }
+          );
+        }
+      } catch {}
     }
   }, [session?.user?.id]);
 
@@ -103,16 +130,16 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     return `Launch ${toolName}`;
   };
 
-  async function waitForExtensionReady(timeoutMs: number): Promise<{ installed: boolean; version: string | null }> {
+  async function waitForExtensionReady(timeoutMs: number): Promise<ExtCheckResult> {
     const requestId =
       typeof crypto !== "undefined" && crypto.randomUUID
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random()}`;
 
-    return await new Promise<{ installed: boolean; version: string | null }>((resolve) => {
+    return await new Promise<ExtCheckResult>((resolve) => {
       const timeout = window.setTimeout(() => {
         window.removeEventListener("message", handler as EventListener);
-        resolve({ installed: false, version: null });
+        resolve({ installed: false, version: null, id: null, installType: null, viaExternal: false });
       }, timeoutMs);
 
       const handler = (event: MessageEvent) => {
@@ -129,6 +156,10 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
           resolve({
             installed: true,
             version: typeof data.version === "string" ? data.version : null,
+            id: typeof data.id === "string" ? data.id : null,
+            installType: typeof data.installType === "string" ? data.installType : null,
+            viaExternal: false,
+            vpnWarnings: data.vpnWarnings || null,
           });
         }
       };
@@ -139,8 +170,13 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     });
   }
 
-  async function checkExtensionInstalled(): Promise<{ installed: boolean; version: string | null }> {
-    if (typeof window === "undefined") return { installed: false, version: null };
+  async function checkExtensionInstalled(requireOfficial: boolean): Promise<ExtCheckResult> {
+    if (typeof window === "undefined") {
+      return { installed: false, version: null, id: null, installType: null, viaExternal: false };
+    }
+
+    const isLocalhost =
+      window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
 
     return new Promise((resolve) => {
       if (window.chrome && window.chrome.runtime && window.chrome.runtime.sendMessage) {
@@ -149,13 +185,43 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
             OFFICIAL_EXTENSION_ID,
             { type: "PING" },
             (response: any) => {
-              if (window.chrome?.runtime?.lastError) {
-                waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then(resolve);
-              } else if (response && response.type === "PONG" && typeof response.version === "string") {
-                resolve({ installed: true, version: response.version });
-              } else {
-                waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then(resolve);
+              if (!window.chrome?.runtime?.lastError && response && response.type === "PONG" && typeof response.version === "string") {
+                const isDevInstall = response.installType === "development";
+                if (requireOfficial && !isLocalhost && isDevInstall) {
+                  resolve({
+                    installed: false,
+                    version: response.version,
+                    id: response.id || OFFICIAL_EXTENSION_ID,
+                    installType: response.installType || "development",
+                    viaExternal: true,
+                    unofficialDetected: true,
+                    vpnWarnings: response.vpnWarnings || null,
+                  });
+                  return;
+                }
+                resolve({
+                  installed: true,
+                  version: response.version,
+                  id: response.id || OFFICIAL_EXTENSION_ID,
+                  installType: response.installType || "normal",
+                  viaExternal: true,
+                  vpnWarnings: response.vpnWarnings || null,
+                });
+                return;
               }
+
+              waitForExtensionReady(requireOfficial && !isLocalhost ? 600 : EXTENSION_READY_TIMEOUT_MS).then((pmRes) => {
+                if (requireOfficial && !isLocalhost && pmRes.installed) {
+                  // Unpacked / unofficial extension answered via postMessage, but official ID did not
+                  resolve({
+                    ...pmRes,
+                    installed: false,
+                    unofficialDetected: true,
+                  });
+                  return;
+                }
+                resolve(pmRes);
+              });
             }
           );
           return;
@@ -164,7 +230,13 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
         }
       }
 
-      waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then(resolve);
+      waitForExtensionReady(EXTENSION_READY_TIMEOUT_MS).then((pmRes) => {
+        if (requireOfficial && !isLocalhost && pmRes.installed) {
+          resolve({ ...pmRes, installed: false, unofficialDetected: true });
+          return;
+        }
+        resolve(pmRes);
+      });
     });
   }
 
@@ -178,16 +250,57 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     });
   }
 
+  function showUnofficialExtensionToast() {
+    toast.error("Official Extension Required", {
+      description: "Developer-mode or locally modified extensions are blocked. Please remove any unpacked extension and install the official Chrome Web Store extension.",
+      action: {
+        label: "Install Official",
+        onClick: () => window.open("/download/extension", "_blank"),
+      },
+    });
+  }
+
+  function warnIfVpnDetected(vpnWarnings?: VpnWarnings | null) {
+    const vpns = vpnWarnings?.vpnExtensions || [];
+    const hijacked = Boolean(vpnWarnings?.proxyHijacked);
+    if (!vpns.length && !hijacked) return;
+
+    const names = vpns.map((v) => v.name).join(", ");
+    toast.warning("VPN / Proxy Conflict Detected", {
+      description: names
+        ? `Please uninstall or disable "${names}" to avoid ChatGPT session logouts and proxy conflicts.`
+        : "Another browser extension is controlling your proxy settings. Please disable or uninstall conflicting VPN/proxy extensions.",
+      duration: 9000,
+    });
+  }
+
   async function handleLaunch() {
     try {
       setLoading(true);
 
+      let requireOfficial = false;
+      let policyMinVersion = DEFAULT_MIN_EXTENSION_VERSION;
+      try {
+        const settingsRes = await fetch("/api/settings", { cache: "no-store" });
+        if (settingsRes.ok) {
+          const settingsJson = await settingsRes.json();
+          requireOfficial = Boolean(settingsJson?.requireOfficialExtension);
+          if (typeof settingsJson?.minExtensionVersion === "string" && settingsJson.minExtensionVersion.trim()) {
+            policyMinVersion = settingsJson.minExtensionVersion.trim();
+          }
+        }
+      } catch {}
+
       const expectsExtension =
         Boolean(loginMethod && loginMethod !== "none" && loginMethod !== "cloud");
 
-      let extStatus: { installed: boolean; version: string | null } = { installed: false, version: null };
+      let extStatus: ExtCheckResult = { installed: false, version: null, id: null, installType: null, viaExternal: false };
       if (expectsExtension) {
-        extStatus = await checkExtensionInstalled();
+        extStatus = await checkExtensionInstalled(requireOfficial);
+        if (extStatus.unofficialDetected) {
+          showUnofficialExtensionToast();
+          return;
+        }
         if (!extStatus.installed) {
           toast.error("Extension Verification Failed", {
             description: "Please download and install the official UddoktaBD Premium Tools extension to access this tool.",
@@ -198,21 +311,29 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
           });
           return;
         }
-        if (!extStatus.version || compareSemver(extStatus.version, DEFAULT_MIN_EXTENSION_VERSION) < 0) {
-          showOutdatedExtensionToast(extStatus.version, DEFAULT_MIN_EXTENSION_VERSION);
+        if (!extStatus.version || compareSemver(extStatus.version, policyMinVersion) < 0) {
+          showOutdatedExtensionToast(extStatus.version, policyMinVersion);
           return;
         }
+        warnIfVpnDetected(extStatus.vpnWarnings);
       }
 
-      const accessQuery = extStatus.version
-        ? `?extVersion=${encodeURIComponent(extStatus.version)}`
-        : "";
+      const params = new URLSearchParams();
+      if (extStatus.version) params.set("extVersion", extStatus.version);
+      if (extStatus.id) params.set("extId", extStatus.id);
+      if (extStatus.installType) params.set("installType", extStatus.installType);
+      const accessQuery = params.toString() ? `?${params.toString()}` : "";
+
       const res = await fetch(`/api/user/tools/${toolId}/access${accessQuery}`, { cache: "no-store" });
       const payload = await res.json();
 
       if (!res.ok) {
         if (payload?.code === "EXTENSION_OUTDATED") {
-          showOutdatedExtensionToast(extStatus.version, payload?.minExtensionVersion || DEFAULT_MIN_EXTENSION_VERSION);
+          showOutdatedExtensionToast(extStatus.version, payload?.minExtensionVersion || policyMinVersion);
+          return;
+        }
+        if (payload?.code === "UNOFFICIAL_EXTENSION") {
+          showUnofficialExtensionToast();
           return;
         }
         throw new Error(payload?.error || "Failed to access tool");
@@ -228,8 +349,13 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
         return;
       }
 
+      const effectiveRequireOfficial = Boolean(access.extensionConfig?.requireOfficialExtension ?? requireOfficial);
       if (!extStatus.installed) {
-        extStatus = await checkExtensionInstalled();
+        extStatus = await checkExtensionInstalled(effectiveRequireOfficial);
+      }
+      if (extStatus.unofficialDetected) {
+        showUnofficialExtensionToast();
+        return;
       }
       if (!extStatus.installed) {
         toast.error("Extension Verification Failed", {
@@ -242,19 +368,46 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
         return;
       }
 
-      const requiredMinVersion = access.minExtensionVersion || DEFAULT_MIN_EXTENSION_VERSION;
+      const requiredMinVersion = access.minExtensionVersion || policyMinVersion;
       if (!extStatus.version || compareSemver(extStatus.version, requiredMinVersion) < 0) {
         showOutdatedExtensionToast(extStatus.version, requiredMinVersion);
         return;
       }
 
+      const extensionResult = extStatus.viaExternal && window.chrome?.runtime?.sendMessage
+        ? await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+            const timeout = window.setTimeout(() => {
+              resolve({ ok: false, error: "No response from official extension background worker (timed out)." });
+            }, EXTENSION_RESULT_TIMEOUT_MS);
+
+            try {
+              window.chrome!.runtime.sendMessage(
+                OFFICIAL_EXTENSION_ID,
+                {
+                  type: "APPLY_TOOL_ACCESS",
+                  payload: access,
+                },
+                (resp: any) => {
+                  window.clearTimeout(timeout);
+                  if (window.chrome?.runtime?.lastError) {
+                    resolve({ ok: false, error: window.chrome.runtime.lastError.message || "Official extension error" });
+                    return;
+                  }
+                  resolve({ ok: !!resp?.ok, error: resp?.error });
+                }
+              );
+            } catch (e: any) {
+              window.clearTimeout(timeout);
+              resolve({ ok: false, error: e?.message || "Failed to contact official extension" });
+            }
+          })
+        : await new Promise<{ ok: boolean; error?: string }>((resolve) => {
       const requestId =
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`;
 
-      const extensionResult = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
-        let acked = false;
+      let acked = false;
 
         const timeout = window.setTimeout(() => {
           window.removeEventListener("message", handler as EventListener);

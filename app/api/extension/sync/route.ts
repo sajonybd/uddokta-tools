@@ -4,12 +4,18 @@ import User from "@/models/User";
 import UserDevice from "@/models/UserDevice";
 import SecurityLog from "@/models/SecurityLog";
 import Subscription from "@/models/Subscription";
-import { compareSemver, getExtensionConfigForUser, getMinExtensionVersion } from "@/lib/extension-config";
+import {
+  OFFICIAL_EXTENSION_ID,
+  compareSemver,
+  getExtensionConfigForUser,
+  getMinExtensionVersion,
+} from "@/lib/extension-config";
+import Setting from "@/models/Setting";
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { uid, deviceId, version, logs, action } = body;
+    const { uid, deviceId, version, extensionId, installType, logs, action } = body;
 
     if (!uid || !deviceId) {
       return NextResponse.json({ error: "Missing identifiers" }, { status: 400 });
@@ -62,13 +68,48 @@ export async function POST(req: Request) {
     }
 
     // Reject outdated extension versions immediately (even before ACK_PURGE) and trigger purge
-    const minExtensionVersion = await getMinExtensionVersion();
+    const [minExtensionVersion, settingDoc] = await Promise.all([
+      getMinExtensionVersion(),
+      Setting.findOne({}).select("requireOfficialExtension").lean(),
+    ]);
     if (!version || compareSemver(version, minExtensionVersion) < 0) {
        return NextResponse.json({
          action: "PURGE",
          reason: "OUTDATED_EXTENSION",
          minExtensionVersion,
        });
+    }
+
+    const requireOfficial = Boolean((settingDoc as any)?.requireOfficialExtension);
+    const reqHost = (req.headers.get("host") || "").toLowerCase();
+    const isLocalhost = reqHost.includes("localhost") || reqHost.startsWith("127.0.0.1");
+    if (requireOfficial && !isLocalhost) {
+      const origin = (req.headers.get("origin") || "").toLowerCase();
+      const originExtId = origin.startsWith("chrome-extension://")
+        ? origin.replace("chrome-extension://", "").split("/")[0]
+        : "";
+      const isOfficialOrigin = !originExtId || originExtId === OFFICIAL_EXTENSION_ID;
+      const isOfficialId = extensionId === OFFICIAL_EXTENSION_ID;
+      const isNotDevInstall = installType !== "development";
+
+      if (!isOfficialOrigin || !isOfficialId || !isNotDevInstall) {
+        await SecurityLog.create({
+          userId: uid,
+          deviceId,
+          eventType: "UNOFFICIAL_EXTENSION_DETECTED",
+          severity: "HIGH",
+          details: {
+            extensionId: extensionId || originExtId || "unknown",
+            installType: installType || "unknown",
+            origin,
+          },
+          ip: req.headers.get("x-forwarded-for") || "unknown",
+        });
+        return NextResponse.json({
+          action: "PURGE",
+          reason: "UNOFFICIAL_EXTENSION",
+        });
+      }
     }
 
     if (shouldLockUser && !user.isLocked && user.role !== 'admin') {

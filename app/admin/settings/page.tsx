@@ -74,7 +74,8 @@ export default function SettingsPage() {
     chatgptProxyUsername: "",
     chatgptProxyPassword: "",
     chatgptProjectIsolationEnabled: true,
-    minExtensionVersion: "2.1.0"
+    minExtensionVersion: "2.1.0",
+    requireOfficialExtension: false
   });
 
   useEffect(() => {
@@ -120,7 +121,8 @@ export default function SettingsPage() {
             chatgptProxyUsername: data.chatgptProxyUsername || "",
             chatgptProxyPassword: data.chatgptProxyPassword || "",
             chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true,
-            minExtensionVersion: data.minExtensionVersion || "2.1.0"
+            minExtensionVersion: data.minExtensionVersion || "2.1.0",
+            requireOfficialExtension: Boolean(data.requireOfficialExtension)
           });
         }
       }
@@ -363,6 +365,22 @@ export default function SettingsPage() {
                 <p className="text-xs text-muted-foreground">
                   Extensions older than this version are automatically blocked from launching tools and purged on sync.
                 </p>
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border p-3 mt-2">
+                <div className="space-y-0.5">
+                  <Label htmlFor="requireOfficialExtension">Require Official Chrome Web Store Extension Only</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Blocks unpacked, locally edited, or developer-mode extensions (enforces official ID <code>naolbfdgjgfehcjeojagkoipnbokgjni</code>). Enable after your latest extension update is live on the Chrome Web Store.
+                  </p>
+                </div>
+                <Switch
+                  id="requireOfficialExtension"
+                  checked={settings.requireOfficialExtension}
+                  onCheckedChange={(checked) =>
+                    setSettings((prev) => ({ ...prev, requireOfficialExtension: checked }))
+                  }
+                />
               </div>
             </CardContent>
           </Card>

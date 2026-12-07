@@ -6,7 +6,7 @@ import Tool from "@/models/Tool";
 import Package from "@/models/Package";
 import Subscription from "@/models/Subscription";
 import User from "@/models/User";
-import { compareSemver, getExtensionConfigForUser } from "@/lib/extension-config";
+import { OFFICIAL_EXTENSION_ID, compareSemver, getExtensionConfigForUser } from "@/lib/extension-config";
 
 export const dynamic = "force-dynamic";
 
@@ -94,6 +94,22 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
         },
         { status: 426 }
       );
+    }
+
+    const reqHost = (req.headers.get("host") || "").toLowerCase();
+    const isLocalhost = reqHost.includes("localhost") || reqHost.startsWith("127.0.0.1");
+    if (extensionConfig.requireOfficialExtension && !isLocalhost) {
+      const extId = reqUrl.searchParams.get("extId") || "";
+      const installType = reqUrl.searchParams.get("installType") || "";
+      if (extId !== OFFICIAL_EXTENSION_ID || installType === "development") {
+        return NextResponse.json(
+          {
+            error: "Developer-mode or locally edited extensions are not allowed. Please install the official Chrome Web Store extension.",
+            code: "UNOFFICIAL_EXTENSION",
+          },
+          { status: 403 }
+        );
+      }
     }
   }
 
