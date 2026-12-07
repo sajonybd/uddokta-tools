@@ -75,7 +75,8 @@ export default function SettingsPage() {
     chatgptProxyPassword: "",
     chatgptProjectIsolationEnabled: true,
     minExtensionVersion: "2.1.0",
-    requireOfficialExtension: false
+    requireOfficialExtension: false,
+    extensionAccessMode: "both"
   });
 
   useEffect(() => {
@@ -122,7 +123,9 @@ export default function SettingsPage() {
             chatgptProxyPassword: data.chatgptProxyPassword || "",
             chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true,
             minExtensionVersion: data.minExtensionVersion || "2.1.0",
-            requireOfficialExtension: Boolean(data.requireOfficialExtension)
+            requireOfficialExtension: Boolean(data.requireOfficialExtension),
+            extensionAccessMode:
+              data.extensionAccessMode || (data.requireOfficialExtension ? "official_only" : "both")
           });
         }
       }
@@ -367,20 +370,36 @@ export default function SettingsPage() {
                 </p>
               </div>
 
-              <div className="flex items-center justify-between rounded-lg border p-3 mt-2">
-                <div className="space-y-0.5">
-                  <Label htmlFor="requireOfficialExtension">Require Official Chrome Web Store Extension Only</Label>
-                  <p className="text-xs text-muted-foreground">
-                    Blocks unpacked, locally edited, or developer-mode extensions (enforces official ID <code>naolbfdgjgfehcjeojagkoipnbokgjni</code>). Enable after your latest extension update is live on the Chrome Web Store.
-                  </p>
-                </div>
-                <Switch
-                  id="requireOfficialExtension"
-                  checked={settings.requireOfficialExtension}
-                  onCheckedChange={(checked) =>
-                    setSettings((prev) => ({ ...prev, requireOfficialExtension: checked }))
+              <div className="space-y-2 pt-2 border-t">
+                <Label htmlFor="extensionAccessMode">Extension Source Policy</Label>
+                <Select
+                  value={settings.extensionAccessMode}
+                  onValueChange={(val) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      extensionAccessMode: val,
+                      requireOfficialExtension: val !== "both",
+                    }))
                   }
-                />
+                >
+                  <SelectTrigger id="extensionAccessMode">
+                    <SelectValue placeholder="Select extension policy" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="both">
+                      Allow Both (Official Chrome Web Store + Developer Mode)
+                    </SelectItem>
+                    <SelectItem value="official_for_users">
+                      Official Store Only for Users (Allow Admin Developer Mode Testing)
+                    </SelectItem>
+                    <SelectItem value="official_only">
+                      Official Store Only for Everyone (Strict — Users &amp; Admins)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Official Chrome Web Store ID: <code>naolbfdgjgfehcjeojagkoipnbokgjni</code>. Use &quot;Official Store Only for Users&quot; so subscribers cannot use unpacked/edited extensions while admins can still test developer-mode updates.
+                </p>
               </div>
             </CardContent>
           </Card>

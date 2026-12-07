@@ -140,6 +140,11 @@ const SettingSchema = new mongoose.Schema({
     type: Boolean,
     default: false,
   },
+  extensionAccessMode: {
+    type: String,
+    enum: ["both", "official_for_users", "official_only"],
+    default: "both",
+  },
   updatedAt: {
     type: Date,
     default: Date.now,
@@ -233,6 +238,11 @@ if (mongoose.models.Setting) {
       chatgptProjectIsolationEnabled: { type: Boolean, default: true },
       minExtensionVersion: { type: String, default: "2.1.0" },
       requireOfficialExtension: { type: Boolean, default: false },
+      extensionAccessMode: {
+        type: String,
+        enum: ["both", "official_for_users", "official_only"],
+        default: "both",
+      },
     });
   }
 

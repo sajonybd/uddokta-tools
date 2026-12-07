@@ -7,6 +7,25 @@ export const DEFAULT_EXTENSION_UA =
 export const DEFAULT_MIN_EXTENSION_VERSION = "2.1.0";
 export const OFFICIAL_EXTENSION_ID = "naolbfdgjgfehcjeojagkoipnbokgjni";
 
+export type ExtensionAccessMode = "both" | "official_for_users" | "official_only";
+
+export function resolveExtensionAccessMode(setting: any): ExtensionAccessMode {
+  if (
+    setting?.extensionAccessMode === "both" ||
+    setting?.extensionAccessMode === "official_for_users" ||
+    setting?.extensionAccessMode === "official_only"
+  ) {
+    return setting.extensionAccessMode;
+  }
+  return setting?.requireOfficialExtension ? "official_only" : "both";
+}
+
+export function shouldEnforceOfficialForUser(mode: ExtensionAccessMode, isAdmin: boolean): boolean {
+  if (mode === "official_only") return true;
+  if (mode === "official_for_users") return !isAdmin;
+  return false;
+}
+
 export function compareSemver(a?: string | null, b?: string | null): number {
   if (!a || typeof a !== "string") return -1;
   if (!b || typeof b !== "string") return 1;
@@ -107,13 +126,17 @@ export async function getExtensionConfigForUser({
   const proxyPort = Number(s?.chatgptProxyPort || 0);
   const proxyEnabled = Boolean(s?.chatgptProxyEnabled && proxyHost && proxyPort > 0 && proxyPort <= 65535);
 
+  const extensionAccessMode = resolveExtensionAccessMode(s);
+  const enforceOfficial = shouldEnforceOfficialForUser(extensionAccessMode, Boolean(isAdmin));
+
   return {
     isAdmin: Boolean(isAdmin),
     minExtensionVersion:
       typeof s?.minExtensionVersion === "string" && s.minExtensionVersion.trim().length > 0
         ? s.minExtensionVersion.trim()
         : DEFAULT_MIN_EXTENSION_VERSION,
-    requireOfficialExtension: Boolean(s?.requireOfficialExtension),
+    extensionAccessMode,
+    requireOfficialExtension: enforceOfficial,
     userAgent:
       typeof s?.extensionUserAgent === "string" && s.extensionUserAgent.trim().length > 0
         ? s.extensionUserAgent.trim()

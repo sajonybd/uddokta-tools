@@ -43,8 +43,13 @@ export async function PUT(req: Request) {
     if (typeof data.chatgptProxyScheme === "string") {
       data.chatgptProxyScheme = data.chatgptProxyScheme === "https" ? "https" : "http";
     }
-    if (typeof data.extensionUserAgent === "string") {
-      data.extensionUserAgent = data.extensionUserAgent.trim();
+    if (typeof data.extensionAccessMode === "string") {
+      if (["both", "official_for_users", "official_only"].includes(data.extensionAccessMode)) {
+        data.requireOfficialExtension = data.extensionAccessMode !== "both";
+      } else {
+        data.extensionAccessMode = "both";
+        data.requireOfficialExtension = false;
+      }
     }
 
     let setting = await Setting.findOne({});

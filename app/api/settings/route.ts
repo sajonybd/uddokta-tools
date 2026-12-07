@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import Setting from "@/models/Setting";
 import { defaultSiteSettings } from "@/lib/site-settings";
+import { resolveExtensionAccessMode } from "@/lib/extension-config";
 
 export async function GET(req: Request) {
   await dbConnect();
@@ -11,6 +12,8 @@ export async function GET(req: Request) {
     if (!setting) {
       setting = await Setting.create({});
     }
+
+    const extensionAccessMode = resolveExtensionAccessMode(setting);
 
     // Only return public settings, excluding sensitive tokens like facebookCapiToken
     return NextResponse.json({
@@ -34,7 +37,8 @@ export async function GET(req: Request) {
       facebookPixelId: setting.facebookPixelId || "",
       microsoftClarityId: setting.microsoftClarityId || "",
       minExtensionVersion: setting.minExtensionVersion || "2.1.0",
-      requireOfficialExtension: Boolean(setting.requireOfficialExtension),
+      extensionAccessMode,
+      requireOfficialExtension: extensionAccessMode !== "both",
     });
   } catch (error) {
     return NextResponse.json({ error: "Error fetching settings" }, { status: 500 });

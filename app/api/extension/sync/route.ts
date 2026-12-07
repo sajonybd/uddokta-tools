@@ -9,6 +9,8 @@ import {
   compareSemver,
   getExtensionConfigForUser,
   getMinExtensionVersion,
+  resolveExtensionAccessMode,
+  shouldEnforceOfficialForUser,
 } from "@/lib/extension-config";
 import Setting from "@/models/Setting";
 
@@ -70,7 +72,7 @@ export async function POST(req: Request) {
     // Reject outdated extension versions immediately (even before ACK_PURGE) and trigger purge
     const [minExtensionVersion, settingDoc] = await Promise.all([
       getMinExtensionVersion(),
-      Setting.findOne({}).select("requireOfficialExtension").lean(),
+      Setting.findOne({}).select("requireOfficialExtension extensionAccessMode").lean(),
     ]);
     if (!version || compareSemver(version, minExtensionVersion) < 0) {
        return NextResponse.json({
@@ -80,7 +82,8 @@ export async function POST(req: Request) {
        });
     }
 
-    const requireOfficial = Boolean((settingDoc as any)?.requireOfficialExtension);
+    const accessMode = resolveExtensionAccessMode(settingDoc);
+    const requireOfficial = shouldEnforceOfficialForUser(accessMode, user.role === "admin");
     const reqHost = (req.headers.get("host") || "").toLowerCase();
     const isLocalhost = reqHost.includes("localhost") || reqHost.startsWith("127.0.0.1");
     if (requireOfficial && !isLocalhost) {

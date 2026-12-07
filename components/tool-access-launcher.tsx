@@ -280,11 +280,19 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
 
       let requireOfficial = false;
       let policyMinVersion = DEFAULT_MIN_EXTENSION_VERSION;
+      const isAdminUser = (session?.user as any)?.role === "admin";
       try {
         const settingsRes = await fetch("/api/settings", { cache: "no-store" });
         if (settingsRes.ok) {
           const settingsJson = await settingsRes.json();
-          requireOfficial = Boolean(settingsJson?.requireOfficialExtension);
+          const mode = settingsJson?.extensionAccessMode;
+          if (mode === "official_only") {
+            requireOfficial = true;
+          } else if (mode === "official_for_users") {
+            requireOfficial = !isAdminUser;
+          } else {
+            requireOfficial = Boolean(settingsJson?.requireOfficialExtension);
+          }
           if (typeof settingsJson?.minExtensionVersion === "string" && settingsJson.minExtensionVersion.trim()) {
             policyMinVersion = settingsJson.minExtensionVersion.trim();
           }
