@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const manifest = chrome.runtime.getManifest();
       versionEl.textContent = `v${manifest.version}`;
     } catch (e) {
-      versionEl.textContent = 'v2.1.4';
+      versionEl.textContent = 'v2.1.5';
     }
   }
 

@@ -585,9 +585,7 @@ async function applyProxySettings(proxyConfig) {
       host = (host || "").toLowerCase();
       if (
         host === "chatgpt.com" || shExpMatch(host, "*.chatgpt.com") ||
-        host === "openai.com" || shExpMatch(host, "*.openai.com") ||
-        host === "oaistatic.com" || shExpMatch(host, "*.oaistatic.com") ||
-        host === "oaiusercontent.com" || shExpMatch(host, "*.oaiusercontent.com")
+        host === "openai.com" || shExpMatch(host, "*.openai.com")
       ) {
         return "${pacDirective} ${host}:${port}";
       }
@@ -1132,7 +1130,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ]);
       sendResponse({
         ok: true,
-        version: chrome.runtime.getManifest()?.version || "2.1.4",
+        version: chrome.runtime.getManifest()?.version || "2.1.5",
         id: selfInfo.extId,
         installType: selfInfo.installType,
         isOfficial: selfInfo.isOfficial,
@@ -1546,7 +1544,7 @@ if (chrome.runtime.onMessageExternal) {
         ]);
         sendResponse({
           type: "PONG",
-          version: chrome.runtime.getManifest()?.version || "2.1.4",
+          version: chrome.runtime.getManifest()?.version || "2.1.5",
           id: selfInfo.extId,
           installType: selfInfo.installType,
           isOfficial: selfInfo.isOfficial,

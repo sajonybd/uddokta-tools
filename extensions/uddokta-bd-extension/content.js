@@ -18,7 +18,7 @@
     if (event.source !== window || !event.data || event.origin !== currentOrigin) return;
 
     if (event.data.type === "UDDOKTABD_EXTENSION_PING") {
-      const extVersion = (typeof chrome !== "undefined" && chrome.runtime?.getManifest) ? chrome.runtime.getManifest()?.version || "2.1.4" : "2.1.4";
+      const extVersion = (typeof chrome !== "undefined" && chrome.runtime?.getManifest) ? chrome.runtime.getManifest()?.version || "2.1.5" : "2.1.5";
       (async () => {
         let pingInfo = null;
         try {

@@ -322,6 +322,61 @@ export default function SettingsPage() {
         <TabsContent value="extension" className="space-y-4">
           <Card>
             <CardHeader>
+              <CardTitle>Official Extension Enforcement &amp; Version Policy</CardTitle>
+              <CardDescription>
+                Control whether subscribers and admins must use the official Chrome Web Store extension or can use developer-mode/unpacked builds, plus minimum required version.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="extensionAccessMode">Extension Source Policy</Label>
+                <Select
+                  value={settings.extensionAccessMode}
+                  onValueChange={(val) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      extensionAccessMode: val,
+                      requireOfficialExtension: val !== "both",
+                    }))
+                  }
+                >
+                  <SelectTrigger id="extensionAccessMode">
+                    <SelectValue placeholder="Select extension policy" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="both">
+                      Allow Both (Official Chrome Web Store + Developer Mode)
+                    </SelectItem>
+                    <SelectItem value="official_for_users">
+                      Official Store Only for Users (Allow Admin Developer Mode Testing)
+                    </SelectItem>
+                    <SelectItem value="official_only">
+                      Official Store Only for Everyone (Strict — Users &amp; Admins)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Official Chrome Web Store ID: <code>naolbfdgjgfehcjeojagkoipnbokgjni</code>. Use &quot;Official Store Only for Users&quot; so subscribers cannot use unpacked/edited extensions while admins can still test developer-mode updates.
+                </p>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t">
+                <Label htmlFor="minExtensionVersion">Minimum Required Extension Version</Label>
+                <Input
+                  id="minExtensionVersion"
+                  placeholder="2.1.0"
+                  value={settings.minExtensionVersion}
+                  onChange={handleChange}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Extensions older than this version are automatically blocked from launching tools and purged on sync.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
               <CardTitle>Unified Browser User-Agent</CardTitle>
               <CardDescription>
                 Applies the exact same User-Agent header and browser fingerprint across ChatGPT, Canva, and all extension-managed tools.
@@ -356,51 +411,6 @@ export default function SettingsPage() {
                   Synced automatically to active user extensions so every subscriber shares the exact same browser User-Agent.
                 </p>
               </div>
-
-              <div className="space-y-2 pt-2 border-t">
-                <Label htmlFor="minExtensionVersion">Minimum Required Extension Version</Label>
-                <Input
-                  id="minExtensionVersion"
-                  placeholder="2.1.0"
-                  value={settings.minExtensionVersion}
-                  onChange={handleChange}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Extensions older than this version are automatically blocked from launching tools and purged on sync.
-                </p>
-              </div>
-
-              <div className="space-y-2 pt-2 border-t">
-                <Label htmlFor="extensionAccessMode">Extension Source Policy</Label>
-                <Select
-                  value={settings.extensionAccessMode}
-                  onValueChange={(val) =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      extensionAccessMode: val,
-                      requireOfficialExtension: val !== "both",
-                    }))
-                  }
-                >
-                  <SelectTrigger id="extensionAccessMode">
-                    <SelectValue placeholder="Select extension policy" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="both">
-                      Allow Both (Official Chrome Web Store + Developer Mode)
-                    </SelectItem>
-                    <SelectItem value="official_for_users">
-                      Official Store Only for Users (Allow Admin Developer Mode Testing)
-                    </SelectItem>
-                    <SelectItem value="official_only">
-                      Official Store Only for Everyone (Strict — Users &amp; Admins)
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  Official Chrome Web Store ID: <code>naolbfdgjgfehcjeojagkoipnbokgjni</code>. Use &quot;Official Store Only for Users&quot; so subscribers cannot use unpacked/edited extensions while admins can still test developer-mode updates.
-                </p>
-              </div>
             </CardContent>
           </Card>
 
@@ -416,7 +426,7 @@ export default function SettingsPage() {
                 <div className="space-y-0.5">
                   <Label htmlFor="chatgptProxyEnabled">Enable ChatGPT Proxy</Label>
                   <p className="text-xs text-muted-foreground">
-                    Only chatgpt.com, openai.com, oaistatic.com, and oaiusercontent.com use this proxy; all other sites stay direct.
+                    Only chatgpt.com and openai.com use this proxy; static assets (oaistatic.com), file downloads (oaiusercontent.com), and all other sites stay direct.
                   </p>
                 </div>
                 <Switch
