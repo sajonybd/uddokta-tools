@@ -336,15 +336,19 @@
       return data;
     }
 
-    // Single conversation fetch: block viewing chats outside user's own projects/chats
-    if (/\/backend-api\/conversation\/[a-zA-Z0-9_-]+/.test(url) && (!method || method.toUpperCase() === "GET")) {
-      const idMatch = url.match(/\/backend-api\/conversation\/([a-zA-Z0-9_-]+)/);
+    // Single conversation fetch: block viewing chats outside user's own projects/chats (do NOT intercept sub-paths like /interpreter/download, /download, /textdocs, etc.)
+    if (/\/backend-api\/conversation\/[a-zA-Z0-9_-]+(?:\?|$)/.test(url) && (!method || method.toUpperCase() === "GET")) {
+      const idMatch = url.match(/\/backend-api\/conversation\/([a-zA-Z0-9_-]+)(?:\?|$)/);
       const convId = idMatch ? idMatch[1] : "";
       const convProj = normalizeProjectId(
         data.gizmo_id || data.conversation_template_id || data.project_id || ""
       );
       const isOwnedProj = Boolean(convProj && allowedNorms.includes(convProj));
       const isOwnedChat = Boolean(convId && (state.allowedChatIds || []).includes(convId));
+      if (isOwnedProj && convId && !(state.allowedChatIds || []).includes(convId)) {
+        state.allowedChatIds = Array.from(new Set([...(state.allowedChatIds || []), convId]));
+        window.dispatchEvent(new CustomEvent("UDDOKTABD_VISIBLE_CHATS", { detail: { chatIds: [convId] } }));
+      }
       if (allowedNorms.length && !isOwnedProj && !isOwnedChat) {
         if (state.allowedProjectUrl && !isAllowedChatGptPath(window.location.pathname)) {
           setTimeout(() => window.location.replace(state.allowedProjectUrl), 0);
@@ -416,13 +420,20 @@
 
   function isProtectedEndpoint(url) {
     if (!url) return false;
+    if (
+      url.includes("/interpreter/download") ||
+      url.includes("/backend-api/files") ||
+      url.includes("/backend-api/estuary")
+    ) {
+      return false;
+    }
     return (
       url.includes("/backend-api/me") ||
       url.includes("/api/auth/session") ||
       (isChatGptHost &&
         state.projectIsolationEnabled &&
         (url.includes("/backend-api/conversations") ||
-          url.includes("/backend-api/conversation/") ||
+          /\/backend-api\/conversation\/[a-zA-Z0-9_-]+(?:\?|$)/.test(url) ||
           url.includes("/backend-api/search") ||
           url.includes("/backend-api/gizmos") ||
           url.includes("/backend-api/projects")))
@@ -488,35 +499,39 @@
     }
 
     if (response.ok && isProtectedEndpoint(url)) {
-      try {
-        let data = await response.json();
-        if (isChatGptHost && url.includes("/api/auth/session")) {
-          if (!data?.user && !data?.accessToken) {
-            state.isAuthenticated = false;
-            window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
-          } else {
-            const wasUnauth = state.isAuthenticated === false;
-            state.isAuthenticated = true;
-            if (wasUnauth) window.dispatchEvent(new CustomEvent("UDDOKTABD_AUTHENTICATED"));
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (!contentType || contentType.includes("application/json")) {
+        try {
+          const cloned = response.clone();
+          let data = await cloned.json();
+          if (isChatGptHost && url.includes("/api/auth/session")) {
+            if (!data?.user && !data?.accessToken) {
+              state.isAuthenticated = false;
+              window.dispatchEvent(new CustomEvent("UDDOKTABD_UNAUTHENTICATED"));
+            } else {
+              const wasUnauth = state.isAuthenticated === false;
+              state.isAuthenticated = true;
+              if (wasUnauth) window.dispatchEvent(new CustomEvent("UDDOKTABD_AUTHENTICATED"));
+            }
           }
-        }
-        if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
-          if (data?.accessToken) state.accessToken = data.accessToken;
-          const acctCandidates = [data?.user?.id, data?.user?.email, data?.id, data?.email].filter(Boolean);
-          if (acctCandidates.length) {
-            handleDetectedAccount(acctCandidates, data?.accessToken || state.accessToken);
+          if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
+            if (data?.accessToken) state.accessToken = data.accessToken;
+            const acctCandidates = [data?.user?.id, data?.user?.email, data?.id, data?.email].filter(Boolean);
+            if (acctCandidates.length) {
+              handleDetectedAccount(acctCandidates, data?.accessToken || state.accessToken);
+            }
           }
-        }
-        data = scrubUserIdentity(url, data);
-        data = filterChatGptPayload(url, data, method);
+          data = scrubUserIdentity(url, data);
+          data = filterChatGptPayload(url, data, method);
 
-        return new Response(JSON.stringify(data), {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
-      } catch (e) {
-        console.error("Error modifying response:", e);
+          return new Response(JSON.stringify(data), {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        } catch (e) {
+          console.error("Error modifying response:", e);
+        }
       }
     }
 
@@ -539,9 +554,16 @@
     if (isProtectedEndpoint(url)) {
       const originalOnReadyStateChange = this.onreadystatechange;
       this.onreadystatechange = function () {
-        if (this.readyState === 4 && this.status === 200) {
+        if (
+          this.readyState === 4 &&
+          this.status === 200 &&
+          (!this.responseType || this.responseType === "text" || this.responseType === "json")
+        ) {
           try {
-            let data = JSON.parse(this.responseText);
+            let data =
+              this.responseType === "json" && this.response && typeof this.response === "object"
+                ? this.response
+                : JSON.parse(this.responseText);
             if (isChatGptHost && (url.includes("/api/auth/session") || url.includes("/backend-api/me"))) {
               if (data?.accessToken) state.accessToken = data.accessToken;
               const acctCandidates = [data?.user?.id, data?.user?.email, data?.id, data?.email].filter(Boolean);
@@ -572,6 +594,13 @@
     const allowedNorms = getAllowedProjectNorms();
     if (!allowedNorms.length) return false;
     if (pathname.startsWith("/auth/")) return true;
+    if (
+      pathname.startsWith("/backend-api/estuary/") ||
+      pathname.startsWith("/backend-api/files/") ||
+      /^\/backend-api\/conversation\/[^/]+\/(?:interpreter\/)?download/i.test(pathname)
+    ) {
+      return true;
+    }
     if (pathname.startsWith("/g/")) {
       return allowedNorms.includes(normalizeProjectId(pathname));
     }

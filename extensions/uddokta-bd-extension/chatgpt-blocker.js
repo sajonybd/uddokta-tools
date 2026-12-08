@@ -175,11 +175,21 @@
     shieldEl = null;
   }
 
+  function isChatGptDownloadPath(pathname) {
+    const p = (pathname || "").toLowerCase();
+    return (
+      p.startsWith("/backend-api/estuary/") ||
+      p.startsWith("/backend-api/files/") ||
+      /^\/backend-api\/conversation\/[^/]+\/(?:interpreter\/)?download/i.test(p)
+    );
+  }
+
   function isOnAllowedProjectPage() {
     if (!isChatGptHost || !isolationEnabled) return true;
+    const p = (window.location.pathname || "").toLowerCase();
+    if (isChatGptDownloadPath(p)) return true;
     const norms = Array.from(new Set([allowedNorm, ...allowedNorms].filter(Boolean)));
     if (!norms.length) return false;
-    const p = (window.location.pathname || "").toLowerCase();
     if (p.startsWith("/g/")) {
       return norms.some((n) => p.includes(n));
     }
@@ -190,7 +200,7 @@
     return false;
   }
 
-  if (isChatGptHost && !window.location.pathname.startsWith("/auth/")) {
+  if (isChatGptHost && !window.location.pathname.startsWith("/auth/") && !isChatGptDownloadPath(window.location.pathname)) {
     showWorkspaceShield("Loading your private ChatGPT workspace...");
   }
 
@@ -434,12 +444,10 @@
 
   // --- 4. Intercept Logout & Restricted Navigation ---
   function checkAndBlockLogout() {
-    const href = window.location.href || "";
-    const path = window.location.pathname || "";
+    const path = (window.location.pathname || "").toLowerCase();
     if (
-      href.includes("/auth/logout") ||
-      path.includes("/auth/logout") ||
-      path.includes("/logout")
+      !isChatGptDownloadPath(path) &&
+      (path.includes("/auth/logout") || path === "/logout" || path.startsWith("/logout/"))
     ) {
       window.stop();
       window.location.replace(window.location.origin + "/");
@@ -522,7 +530,26 @@
     // Logout & settings links
     document.querySelectorAll("a").forEach((link) => {
       const href = link.getAttribute("href") || "";
-      if (href.includes("/auth/logout") || href.includes("/logout") || (!isCanvaHost && href.includes("/settings"))) {
+      if (
+        link.hasAttribute("download") ||
+        href.startsWith("blob:") ||
+        href.startsWith("data:") ||
+        href.includes("oaiusercontent.com") ||
+        href.includes("/backend-api/")
+      ) {
+        return;
+      }
+      let linkPath = href;
+      try {
+        linkPath = new URL(href, window.location.origin).pathname;
+      } catch {}
+      const lowerPath = (linkPath || "").toLowerCase();
+      if (
+        lowerPath.includes("/auth/logout") ||
+        lowerPath === "/logout" ||
+        lowerPath.startsWith("/logout/") ||
+        (!isCanvaHost && (lowerPath === "/settings" || lowerPath.startsWith("/settings/")))
+      ) {
         link.classList.add("uddoktabd-blocked-element");
         if (!link.dataset.ubdBound) {
           link.dataset.ubdBound = "1";

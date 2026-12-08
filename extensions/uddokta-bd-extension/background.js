@@ -414,13 +414,19 @@ chrome.webNavigation.onBeforeNavigate.addListener(
   async (details) => {
     if (!details.url) return;
 
-    if (urlMatchesDomain(details.url, ["chatgpt.com"]) && details.url.includes("logout")) {
+    let parsedPath = "";
+    try {
+      parsedPath = new URL(details.url).pathname.toLowerCase();
+    } catch {}
+    const isLogoutPath = parsedPath.includes("/auth/logout") || parsedPath === "/logout" || parsedPath.startsWith("/logout/");
+
+    if (urlMatchesDomain(details.url, ["chatgpt.com"]) && isLogoutPath) {
       chrome.tabs.update(details.tabId, { url: "https://chatgpt.com/" });
       return;
-    } else if (urlMatchesDomain(details.url, ["grok.com"]) && details.url.includes("logout")) {
+    } else if (urlMatchesDomain(details.url, ["grok.com"]) && isLogoutPath) {
       chrome.tabs.update(details.tabId, { url: "https://grok.com/" });
       return;
-    } else if (urlMatchesDomain(details.url, ["canva.com"]) && details.url.includes("logout")) {
+    } else if (urlMatchesDomain(details.url, ["canva.com"]) && isLogoutPath) {
       chrome.tabs.update(details.tabId, { url: "https://www.canva.com/" });
       return;
     }
@@ -685,12 +691,13 @@ if (chrome.webRequest?.onAuthRequired) {
       (async () => {
         try {
           const now = Date.now();
-          const prev = proxyAuthRetries.get(details.requestId);
-          if (prev && now - prev.ts < 15000 && prev.count >= 2) {
+          const retryKey = `${details.requestId}|${details.challenger?.host || ""}|${details.url || ""}`;
+          const prev = proxyAuthRetries.get(retryKey);
+          if (prev && now - prev.ts < 15000 && prev.count >= 4) {
             callback({ cancel: true });
             return;
           }
-          proxyAuthRetries.set(details.requestId, {
+          proxyAuthRetries.set(retryKey, {
             count: prev && now - prev.ts < 15000 ? prev.count + 1 : 1,
             ts: now,
           });
@@ -1125,7 +1132,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ]);
       sendResponse({
         ok: true,
-        version: chrome.runtime.getManifest()?.version || "2.1.3",
+        version: chrome.runtime.getManifest()?.version || "2.1.4",
         id: selfInfo.extId,
         installType: selfInfo.installType,
         isOfficial: selfInfo.isOfficial,
@@ -1539,7 +1546,7 @@ if (chrome.runtime.onMessageExternal) {
         ]);
         sendResponse({
           type: "PONG",
-          version: chrome.runtime.getManifest()?.version || "2.1.3",
+          version: chrome.runtime.getManifest()?.version || "2.1.4",
           id: selfInfo.extId,
           installType: selfInfo.installType,
           isOfficial: selfInfo.isOfficial,
