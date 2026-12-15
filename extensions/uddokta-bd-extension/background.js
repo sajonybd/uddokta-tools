@@ -476,6 +476,22 @@ const TOOL_REQUEST_DOMAINS = [
 
 const UA_RULE_ID = 1001;
 const proxyAuthRetries = new Map();
+const PROXY_TUNNEL_ERRORS = new Set([
+  "net::ERR_TUNNEL_CONNECTION_FAILED",
+  "net::ERR_PROXY_CONNECTION_FAILED",
+  "net::ERR_PROXY_AUTH_UNSUPPORTED",
+  "net::ERR_MANDATORY_PROXY_CONFIGURATION_FAILED",
+]);
+let proxyFailoverPromise = null;
+let lastProxyFailoverAt = 0;
+
+function getProxyKey(p) {
+  const scheme = p?.scheme === "https" ? "https" : "http";
+  const host = String(p?.host || "").trim().toLowerCase();
+  const port = parseInt(String(p?.port || "0"), 10) || 0;
+  const username = String(p?.username || "");
+  return `${scheme}://${host}:${port}|${username}`;
+}
 
 function deriveClientHintsFromUA(ua) {
   const fullMatch = String(ua || "").match(/(?:Chrome|CriOS)\/([\d.]+)/i);
@@ -707,14 +723,28 @@ if (chrome.webRequest?.onAuthRequired) {
 
           const config = await getStoredExtensionConfig();
           const proxy = config?.proxy;
-          if (proxy?.enabled && (proxy.username || proxy.password)) {
-            callback({
-              authCredentials: {
-                username: String(proxy.username || ""),
-                password: String(proxy.password || ""),
-              },
-            });
-            return;
+          if (proxy?.enabled) {
+            const chalHost = String(details.challenger?.host || "").toLowerCase();
+            const chalPort = Number(details.challenger?.port || 0);
+            const pool = Array.isArray(proxy.pool) ? proxy.pool : [];
+            const matchedPool =
+              chalHost && chalPort
+                ? pool.find(
+                    (p) =>
+                      String(p?.host || "").toLowerCase() === chalHost &&
+                      Number(p?.port || 0) === chalPort
+                  )
+                : null;
+            const creds = matchedPool || proxy;
+            if (creds?.username || creds?.password) {
+              callback({
+                authCredentials: {
+                  username: String(creds.username || ""),
+                  password: String(creds.password || ""),
+                },
+              });
+              return;
+            }
           }
           callback({});
         } catch {
@@ -724,6 +754,140 @@ if (chrome.webRequest?.onAuthRequired) {
     },
     { urls: ["<all_urls>"] },
     ["asyncBlocking"]
+  );
+}
+
+async function failoverToNextWorkingProxy(reason) {
+  if (proxyFailoverPromise) return proxyFailoverPromise;
+
+  proxyFailoverPromise = (async () => {
+    try {
+      const storage = await chrome.storage.local.get([
+        "uddoktabd_user_id",
+        "uddoktabd_extension_config",
+        "uddoktabd_proxy_cooldowns",
+      ]);
+      const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
+      const proxy = config?.proxy;
+      const pool = Array.isArray(proxy?.pool) ? proxy.pool : [];
+      if (!proxy?.enabled || pool.length <= 1) {
+        return { ok: false, rotated: false };
+      }
+
+      const now = Date.now();
+      const cooldowns = { ...(storage.uddoktabd_proxy_cooldowns || {}) };
+      const failedEntry = {
+        scheme: proxy.scheme || "http",
+        host: proxy.host,
+        port: proxy.port,
+        username: proxy.username || "",
+        password: proxy.password || "",
+      };
+      const failedKey = getProxyKey(failedEntry);
+      cooldowns[failedKey] = now + 15 * 60 * 1000;
+
+      const others = pool.filter((p) => getProxyKey(p) !== failedKey);
+      const nonCooled = others.filter((p) => !cooldowns[getProxyKey(p)] || cooldowns[getProxyKey(p)] <= now);
+      const cooled = others.filter((p) => cooldowns[getProxyKey(p)] > now);
+      const orderedCandidates = [...nonCooled, ...cooled];
+
+      for (const candidate of orderedCandidates) {
+        const nextProxy = {
+          ...proxy,
+          enabled: true,
+          scheme: candidate.scheme === "https" ? "https" : "http",
+          host: candidate.host,
+          port: candidate.port,
+          username: candidate.username || "",
+          password: candidate.password || "",
+        };
+        await chrome.storage.local.set({
+          uddoktabd_extension_config: { ...config, proxy: nextProxy },
+        });
+        await applyProxySettings(nextProxy);
+        await new Promise((r) => setTimeout(r, 120));
+
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 6000);
+          const traceRes = await fetch("https://chatgpt.com/cdn-cgi/trace", {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (traceRes.ok) {
+            const traceText = await traceRes.text();
+            if (traceText.includes("ip=")) {
+              lastProxyFailoverAt = Date.now();
+              await chrome.storage.local.set({ uddoktabd_proxy_cooldowns: cooldowns });
+              console.warn(`[UddoktaBD] Proxy failover succeeded: switched to ${candidate.host}:${candidate.port}`);
+
+              // Notify backend so all other users also rotate off the exhausted proxy
+              if (storage.uddoktabd_user_id) {
+                try {
+                  if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
+                  const notifyRes = await fetch(`${BACKEND_URL}/api/extension/proxy-failover`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      uid: storage.uddoktabd_user_id,
+                      deviceId: currentDeviceId,
+                      version: chrome.runtime.getManifest().version,
+                      failedProxy: failedEntry,
+                      clientError: String(reason || "tunnel_failed"),
+                    }),
+                  });
+                  if (notifyRes.ok) {
+                    const notifyData = await notifyRes.json().catch(() => null);
+                    if (notifyData?.extensionConfig && notifyData.rotated) {
+                      await applyAndSaveExtensionConfig(notifyData.extensionConfig);
+                    }
+                  }
+                } catch {}
+              }
+
+              return { ok: true, rotated: true, proxy: nextProxy, traceText };
+            }
+          }
+        } catch {}
+
+        cooldowns[getProxyKey(candidate)] = Date.now() + 15 * 60 * 1000;
+      }
+
+      // All proxies failed (likely local internet outage) -> restore original proxy config
+      await chrome.storage.local.set({ uddoktabd_extension_config: config });
+      await applyProxySettings(proxy);
+      return { ok: false, rotated: false };
+    } finally {
+      proxyFailoverPromise = null;
+    }
+  })();
+
+  return proxyFailoverPromise;
+}
+
+if (chrome.webRequest?.onErrorOccurred) {
+  chrome.webRequest.onErrorOccurred.addListener(
+    (details) => {
+      if (!PROXY_TUNNEL_ERRORS.has(details.error)) return;
+      if (proxyFailoverPromise) return;
+      if (Date.now() - lastProxyFailoverAt < 5000) return;
+
+      (async () => {
+        const config = await getStoredExtensionConfig();
+        if (!config?.proxy?.enabled) return;
+        const pool = Array.isArray(config.proxy.pool) ? config.proxy.pool : [];
+        if (pool.length <= 1) return;
+
+        const res = await failoverToNextWorkingProxy(details.error);
+        if (res?.rotated && details.type === "main_frame" && details.tabId >= 0) {
+          try {
+            await chrome.tabs.reload(details.tabId);
+          } catch {}
+        }
+      })();
+    },
+    { urls: ["*://*.chatgpt.com/*", "*://*.openai.com/*"] }
   );
 }
 
@@ -1130,7 +1294,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ]);
       sendResponse({
         ok: true,
-        version: chrome.runtime.getManifest()?.version || "2.1.5",
+        version: chrome.runtime.getManifest()?.version || "2.1.6",
         id: selfInfo.extId,
         installType: selfInfo.installType,
         isOfficial: selfInfo.isOfficial,
@@ -1213,7 +1377,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           chatgptIp = ipM ? ipM[1].trim() : null;
           chatgptLoc = locM ? locM[1].trim() : null;
         } catch (err) {
-          proxyTestError = err?.message || "ChatGPT trace request failed";
+          const failoverRes = await failoverToNextWorkingProxy(err?.message || "sync_test_failed");
+          if (failoverRes?.rotated && failoverRes?.traceText) {
+            const ipM = failoverRes.traceText.match(/^ip=(.+)$/m);
+            const locM = failoverRes.traceText.match(/^loc=(.+)$/m);
+            chatgptIp = ipM ? ipM[1].trim() : null;
+            chatgptLoc = locM ? locM[1].trim() : null;
+          } else {
+            proxyTestError = err?.message || "ChatGPT trace request failed";
+          }
         }
         sendResponse({
           ok: true,
@@ -1544,7 +1716,7 @@ if (chrome.runtime.onMessageExternal) {
         ]);
         sendResponse({
           type: "PONG",
-          version: chrome.runtime.getManifest()?.version || "2.1.5",
+          version: chrome.runtime.getManifest()?.version || "2.1.6",
           id: selfInfo.extId,
           installType: selfInfo.installType,
           isOfficial: selfInfo.isOfficial,

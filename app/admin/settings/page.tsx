@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Loader2, Save, RefreshCw, BarChart, Facebook, MousePointerClick, Palette, Phone, Percent, Shield } from "lucide-react";
+import { Loader2, Save, RefreshCw, BarChart, Facebook, MousePointerClick, Palette, Phone, Percent, Shield, Plus, Trash2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { toast } from "@/components/ui/use-toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
@@ -17,6 +17,88 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+
+interface ProxyPoolItem {
+  id: string;
+  label?: string;
+  scheme: "http" | "https";
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  enabled: boolean;
+  status?: "healthy" | "exhausted" | "error" | "unknown";
+  lastError?: string;
+  lastIp?: string;
+  lastLoc?: string;
+  lastCheckedAt?: string | null;
+  cooldownUntil?: string | null;
+}
+
+function parseProxyLines(rawText: string): ProxyPoolItem[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"));
+  const out: ProxyPoolItem[] = [];
+  for (const line of lines) {
+    let scheme: "http" | "https" = "http";
+    let host = "";
+    let port = 0;
+    let username = "";
+    let password = "";
+
+    if (/^https?:\/\//i.test(line)) {
+      try {
+        const u = new URL(line);
+        scheme = u.protocol === "https:" ? "https" : "http";
+        host = u.hostname;
+        port = parseInt(u.port || "0", 10);
+        username = decodeURIComponent(u.username || "");
+        password = decodeURIComponent(u.password || "");
+      } catch {}
+    } else if (line.includes("@")) {
+      const [left, right] = line.split("@");
+      const leftParts = left.split(":");
+      const rightParts = right.split(":");
+      // Handle user:pass@host:port OR host:port@user:pass
+      if (/^\d+$/.test(rightParts[1] || "")) {
+        username = leftParts[0] || "";
+        password = leftParts.slice(1).join(":");
+        host = rightParts[0] || "";
+        port = parseInt(rightParts[1] || "0", 10);
+      } else {
+        host = leftParts[0] || "";
+        port = parseInt(leftParts[1] || "0", 10);
+        username = rightParts[0] || "";
+        password = rightParts.slice(1).join(":");
+      }
+    } else {
+      const parts = line.split(":");
+      if (parts.length >= 2) {
+        host = parts[0].trim();
+        port = parseInt(parts[1].trim(), 10);
+        username = (parts[2] || "").trim();
+        password = parts.slice(3).join(":").trim();
+      }
+    }
+
+    if (host && Number.isFinite(port) && port > 0 && port <= 65535) {
+      out.push({
+        id: `${host}:${port}:${username}:${Math.random().toString(36).slice(2, 7)}`,
+        label: "",
+        scheme,
+        host,
+        port,
+        username,
+        password,
+        enabled: true,
+        status: "unknown",
+      });
+    }
+  }
+  return out;
+}
 
 const DEFAULT_EXTENSION_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
@@ -41,6 +123,9 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [resettingProjects, setResettingProjects] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
+  const [testingAllProxies, setTestingAllProxies] = useState(false);
+  const [testingPoolId, setTestingPoolId] = useState<string | null>(null);
+  const [bulkProxyInput, setBulkProxyInput] = useState("");
   const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [settings, setSettings] = useState({
     siteName: "",
@@ -73,6 +158,8 @@ export default function SettingsPage() {
     chatgptProxyPort: 0,
     chatgptProxyUsername: "",
     chatgptProxyPassword: "",
+    chatgptProxyPool: [] as ProxyPoolItem[],
+    chatgptProxyCooldownHours: 6,
     chatgptProjectIsolationEnabled: true,
     minExtensionVersion: "2.1.0",
     requireOfficialExtension: false,
@@ -121,6 +208,8 @@ export default function SettingsPage() {
             chatgptProxyPort: data.chatgptProxyPort ?? 0,
             chatgptProxyUsername: data.chatgptProxyUsername || "",
             chatgptProxyPassword: data.chatgptProxyPassword || "",
+            chatgptProxyPool: Array.isArray(data.chatgptProxyPool) ? data.chatgptProxyPool : [],
+            chatgptProxyCooldownHours: data.chatgptProxyCooldownHours ?? 6,
             chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true,
             minExtensionVersion: data.minExtensionVersion || "2.1.0",
             requireOfficialExtension: Boolean(data.requireOfficialExtension),
@@ -205,6 +294,149 @@ export default function SettingsPage() {
       toast({ title: "Proxy Test Failed", variant: "destructive" });
     } finally {
       setTestingProxy(false);
+    }
+  };
+
+  const handleAddCurrentPrimaryToPool = () => {
+    if (!settings.chatgptProxyHost || !settings.chatgptProxyPort) return;
+    const exists = settings.chatgptProxyPool.some(
+      (p) =>
+        p.host.toLowerCase() === settings.chatgptProxyHost.trim().toLowerCase() &&
+        p.port === settings.chatgptProxyPort &&
+        p.username === settings.chatgptProxyUsername
+    );
+    if (exists) {
+      toast({ title: "Already in pool", description: "This proxy is already listed below." });
+      return;
+    }
+    const newEntry: ProxyPoolItem = {
+      id: `p_${Date.now()}`,
+      label: `Account ${settings.chatgptProxyPool.length + 1}`,
+      scheme: settings.chatgptProxyScheme === "https" ? "https" : "http",
+      host: settings.chatgptProxyHost.trim(),
+      port: settings.chatgptProxyPort,
+      username: settings.chatgptProxyUsername,
+      password: settings.chatgptProxyPassword,
+      enabled: true,
+      status: "unknown",
+    };
+    setSettings((prev) => ({ ...prev, chatgptProxyPool: [...prev.chatgptProxyPool, newEntry] }));
+  };
+
+  const handleBulkImportProxies = () => {
+    const parsed = parseProxyLines(bulkProxyInput);
+    if (!parsed.length) {
+      toast({
+        title: "No valid proxies found",
+        description: "Use one per line: host:port:username:password or http://username:password@host:port",
+        variant: "destructive",
+      });
+      return;
+    }
+    setSettings((prev) => {
+      const existingKeys = new Set(
+        prev.chatgptProxyPool.map((p) => `${p.scheme}://${p.host.toLowerCase()}:${p.port}|${p.username}`)
+      );
+      const added = parsed.filter(
+        (p) => !existingKeys.has(`${p.scheme}://${p.host.toLowerCase()}:${p.port}|${p.username}`)
+      );
+      if (!added.length) {
+        toast({ title: "No new proxies", description: "All pasted proxies are already in the pool." });
+        return prev;
+      }
+      toast({ title: `Added ${added.length} proxy account(s)`, description: "Click Save Settings or Test All & Auto-Select." });
+      return { ...prev, chatgptProxyPool: [...prev.chatgptProxyPool, ...added] };
+    });
+    setBulkProxyInput("");
+  };
+
+  const handleTestPoolItem = async (item: ProxyPoolItem) => {
+    setTestingPoolId(item.id);
+    try {
+      const res = await fetch('/api/admin/proxy/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scheme: item.scheme,
+          host: item.host,
+          port: item.port,
+          username: item.username,
+          password: item.password,
+          persistStatus: true,
+        }),
+      });
+      const data = await res.json();
+      setSettings((prev) => ({
+        ...prev,
+        chatgptProxyPool: prev.chatgptProxyPool.map((p) =>
+          p.id === item.id
+            ? {
+                ...p,
+                status: data.ok ? "healthy" : data.isQuotaError ? "exhausted" : "error",
+                lastError: data.ok ? "" : data.error || "Failed",
+                lastIp: data.ok ? data.ip || "" : p.lastIp,
+                lastLoc: data.ok ? data.loc || "" : p.lastLoc,
+                cooldownUntil: data.ok ? null : p.cooldownUntil,
+              }
+            : p
+        ),
+      }));
+      if (data.ok) {
+        toast({ title: "Proxy Working", description: `${item.host}:${item.port} → IP ${data.ip || "OK"}` });
+      } else {
+        toast({ title: "Proxy Failed", description: data.error || "Connection failed", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Proxy Test Failed", variant: "destructive" });
+    } finally {
+      setTestingPoolId(null);
+    }
+  };
+
+  const handleTestAllAndPromote = async () => {
+    if (!settings.chatgptProxyPool.length) return;
+    setTestingAllProxies(true);
+    try {
+      const res = await fetch('/api/admin/proxy/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          testAll: true,
+          pool: settings.chatgptProxyPool,
+        }),
+      });
+      const data = await res.json();
+      if (Array.isArray(data.pool)) {
+        setSettings((prev) => ({
+          ...prev,
+          chatgptProxyPool: data.pool,
+          ...(data.activeProxy
+            ? {
+                chatgptProxyScheme: data.activeProxy.scheme,
+                chatgptProxyHost: data.activeProxy.host,
+                chatgptProxyPort: data.activeProxy.port,
+                chatgptProxyUsername: data.activeProxy.username,
+                chatgptProxyPassword: data.activeProxy.password,
+              }
+            : {}),
+        }));
+      }
+      if (data.ok && data.activeProxy) {
+        setProxyTestResult({
+          ok: true,
+          message: `Active proxy switched to ${data.activeProxy.host}:${data.activeProxy.port} (IP: ${data.activeProxy.lastIp || "OK"})`,
+        });
+        toast({
+          title: "Working Proxy Activated",
+          description: `Switched primary proxy to ${data.activeProxy.host}:${data.activeProxy.port}`,
+        });
+      } else {
+        toast({ title: "No Working Proxies Found", description: data.error || "All proxies failed", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "Batch Proxy Test Failed", variant: "destructive" });
+    } finally {
+      setTestingAllProxies(false);
     }
   };
 
@@ -512,16 +744,214 @@ export default function SettingsPage() {
                     <span className="text-muted-foreground">Test tunnel connectivity &amp; credentials directly against chatgpt.com.</span>
                   )}
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={testingProxy || !settings.chatgptProxyHost || !settings.chatgptProxyPort}
-                  onClick={handleTestProxy}
-                >
-                  {testingProxy && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
-                  Test Proxy
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!settings.chatgptProxyHost || !settings.chatgptProxyPort}
+                    onClick={handleAddCurrentPrimaryToPool}
+                  >
+                    <Plus className="mr-1.5 h-3.5 w-3.5" />
+                    Add to Backup Pool
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={testingProxy || !settings.chatgptProxyHost || !settings.chatgptProxyPort}
+                    onClick={handleTestProxy}
+                  >
+                    {testingProxy && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                    Test Proxy
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-4 border-t">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <Label className="text-sm font-semibold">Auto-Failover Proxy Pool (Multiple Free Accounts)</Label>
+                    <p className="text-xs text-muted-foreground">
+                      When the active proxy hits HTTP 402 (1GB quota finished) or fails, the extension and server automatically switch to the next healthy proxy in this pool.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="chatgptProxyCooldownHours" className="text-xs text-muted-foreground whitespace-nowrap">
+                      Quota Cooldown (hrs)
+                    </Label>
+                    <Input
+                      id="chatgptProxyCooldownHours"
+                      type="number"
+                      min="1"
+                      max="72"
+                      className="w-20 h-8 text-xs"
+                      value={settings.chatgptProxyCooldownHours}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          chatgptProxyCooldownHours: parseInt(e.target.value || "6", 10) || 6,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Textarea
+                    rows={3}
+                    placeholder={"Bulk paste proxies (1 per line):\n45.38.107.97:6014:username:password\nhttp://username:password@45.38.107.98:6015"}
+                    value={bulkProxyInput}
+                    onChange={(e) => setBulkProxyInput(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" variant="secondary" size="sm" onClick={handleBulkImportProxies} disabled={!bulkProxyInput.trim()}>
+                      <Plus className="mr-1.5 h-3.5 w-3.5" />
+                      Add Lines to Pool
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={testingAllProxies || !settings.chatgptProxyPool.length}
+                      onClick={handleTestAllAndPromote}
+                    >
+                      {testingAllProxies ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      Test All &amp; Auto-Select Working
+                    </Button>
+                    <span className="text-xs text-muted-foreground ml-auto">
+                      {settings.chatgptProxyPool.length} proxy account(s) in pool
+                    </span>
+                  </div>
+                </div>
+
+                {settings.chatgptProxyPool.length > 0 && (
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {settings.chatgptProxyPool.map((item) => {
+                      const isPrimary =
+                        item.host.toLowerCase() === settings.chatgptProxyHost.trim().toLowerCase() &&
+                        item.port === settings.chatgptProxyPort &&
+                        item.username === settings.chatgptProxyUsername;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs ${
+                            isPrimary ? "border-primary/60 bg-primary/5" : "bg-background"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                              <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-muted font-sans font-medium">
+                                {item.scheme}
+                              </span>
+                              <span className="font-semibold">
+                                {item.host}:{item.port}
+                              </span>
+                              {item.username && (
+                                <span className="text-muted-foreground truncate max-w-[140px]">
+                                  ({item.username})
+                                </span>
+                              )}
+                              {isPrimary && (
+                                <span className="px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-sans font-medium">
+                                  Active
+                                </span>
+                              )}
+                              {item.status === "healthy" && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-green-500/15 text-green-600 font-sans">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  {item.lastIp || "Healthy"}
+                                  {item.lastLoc ? ` (${item.lastLoc})` : ""}
+                                </span>
+                              )}
+                              {item.status === "exhausted" && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 font-sans">
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Quota / 402
+                                </span>
+                              )}
+                              {item.status === "error" && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-destructive/15 text-destructive font-sans">
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Error
+                                </span>
+                              )}
+                            </div>
+                            {item.lastError && (
+                              <div className="text-[11px] text-destructive truncate">{item.lastError}</div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Switch
+                              checked={item.enabled}
+                              onCheckedChange={(checked) =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  chatgptProxyPool: prev.chatgptProxyPool.map((p) =>
+                                    p.id === item.id ? { ...p, enabled: checked } : p
+                                  ),
+                                }))
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-[11px]"
+                              disabled={testingPoolId === item.id}
+                              onClick={() => handleTestPoolItem(item)}
+                            >
+                              {testingPoolId === item.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                "Test"
+                              )}
+                            </Button>
+                            {!isPrimary && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-[11px]"
+                                onClick={() =>
+                                  setSettings((prev) => ({
+                                    ...prev,
+                                    chatgptProxyScheme: item.scheme,
+                                    chatgptProxyHost: item.host,
+                                    chatgptProxyPort: item.port,
+                                    chatgptProxyUsername: item.username,
+                                    chatgptProxyPassword: item.password,
+                                  }))
+                                }
+                              >
+                                Use Active
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0 text-destructive"
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  chatgptProxyPool: prev.chatgptProxyPool.filter((p) => p.id !== item.id),
+                                }))
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>

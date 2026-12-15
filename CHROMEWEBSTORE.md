@@ -126,7 +126,8 @@ UddoktaBD
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 2.1.5 | 2026-12-08 | Updated PAC proxy routing so only `chatgpt.com` and `openai.com` pass through the proxy while static assets (`oaistatic.com`) and file downloads/uploads (`oaiusercontent.com`) go `DIRECT` for faster loads and reliable downloads. | Ready |
+| 2.1.6 | 2026-12-15 | Added automatic multi-proxy failover in `background.js` (`onErrorOccurred` + per-host `onAuthRequired` credential matching + `/api/extension/proxy-failover` server rotation) so when a free proxy hits HTTP 402 / quota exhaustion, traffic immediately switches to the next working proxy in the pool. | Ready |
+| 2.1.5 | 2026-12-08 | Updated PAC proxy routing so only `chatgpt.com` and `openai.com` pass through the proxy while static assets (`oaistatic.com`) and file downloads/uploads (`oaiusercontent.com`) go `DIRECT` for faster loads and reliable downloads. | Submitted |
 | 2.1.4 | 2026-12-08 | Fixed ChatGPT file downloads (`/backend-api/conversation/<id>/interpreter/download`, `/backend-api/estuary/`, `/backend-api/files/`, `blob:` / `<a download>`, and multi-hop `onAuthRequired` proxy redirects) so downloads are never intercepted or aborted. | Submitted |
 | 2.1.3 | 2026-12-07 | 1. Fixed delayed `"Switching to your workspace"` overlay by unwrapping nested `item.gizmo.gizmo` sidebar responses and stabilizing `/api/auth/session` vs `/backend-api/me` account key matching. <br> 2. Allowed ChatGPT login screen to display cleanly when logged out (`UDDOKTABD_UNAUTHENTICATED` / `401` handling) instead of showing the workspace shield or setup error. | Submitted |
 | 2.1.2 | 2026-12-07 | Fixed repeating ChatGPT workspace isolation shield loop by authenticating project verification against `/backend-api/gizmos/snorlax/sidebar`, removing transient `403`/`404` stale-project triggers, and dismissing the shield immediately on `UDDOKTABD_PROJECT_VERIFIED`. | Submitted |

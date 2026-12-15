@@ -3,6 +3,7 @@ import dbConnect from "@/lib/mongodb";
 import Setting from "@/models/Setting";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { sanitizeProxyPool } from "@/lib/proxy-pool";
 
 // Middleware check helper
 const checkAdmin = async () => {
@@ -42,6 +43,13 @@ export async function PUT(req: Request) {
     }
     if (typeof data.chatgptProxyScheme === "string") {
       data.chatgptProxyScheme = data.chatgptProxyScheme === "https" ? "https" : "http";
+    }
+    if (Array.isArray(data.chatgptProxyPool)) {
+      data.chatgptProxyPool = sanitizeProxyPool(data.chatgptProxyPool);
+    }
+    if (typeof data.chatgptProxyCooldownHours !== "undefined") {
+      const cdHours = Number(data.chatgptProxyCooldownHours);
+      data.chatgptProxyCooldownHours = Number.isFinite(cdHours) && cdHours >= 1 && cdHours <= 72 ? Math.round(cdHours) : 6;
     }
     if (typeof data.extensionAccessMode === "string") {
       if (["both", "official_for_users", "official_only"].includes(data.extensionAccessMode)) {

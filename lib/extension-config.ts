@@ -1,5 +1,6 @@
 import Setting from "@/models/Setting";
 import ChatGptProject from "@/models/ChatGptProject";
+import { getEffectiveProxyCandidates } from "@/lib/proxy-pool";
 
 export const DEFAULT_EXTENSION_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
@@ -122,9 +123,9 @@ export async function getExtensionConfigForUser({
     ? chatgptProjects[accountKey] || null
     : (userProjects[0] as any) || null;
 
-  const proxyHost = typeof s?.chatgptProxyHost === "string" ? s.chatgptProxyHost.trim() : "";
-  const proxyPort = Number(s?.chatgptProxyPort || 0);
-  const proxyEnabled = Boolean(s?.chatgptProxyEnabled && proxyHost && proxyPort > 0 && proxyPort <= 65535);
+  const proxyCandidates = getEffectiveProxyCandidates(s);
+  const activeProxy = proxyCandidates[0] || null;
+  const proxyEnabled = Boolean(s?.chatgptProxyEnabled && activeProxy);
 
   const extensionAccessMode = resolveExtensionAccessMode(s);
   const enforceOfficial = shouldEnforceOfficialForUser(extensionAccessMode, Boolean(isAdmin));
@@ -145,11 +146,21 @@ export async function getExtensionConfigForUser({
     proxy: includeProxy
       ? {
           enabled: proxyEnabled,
-          scheme: s?.chatgptProxyScheme === "https" ? "https" : "http",
-          host: proxyHost,
-          port: proxyPort,
-          username: typeof s?.chatgptProxyUsername === "string" ? s.chatgptProxyUsername : "",
-          password: typeof s?.chatgptProxyPassword === "string" ? s.chatgptProxyPassword : "",
+          scheme: activeProxy?.scheme === "https" ? "https" : "http",
+          host: activeProxy?.host || "",
+          port: activeProxy?.port || 0,
+          username: activeProxy?.username || "",
+          password: activeProxy?.password || "",
+          pool: proxyEnabled
+            ? proxyCandidates.map((p) => ({
+                id: p.id,
+                scheme: p.scheme,
+                host: p.host,
+                port: p.port,
+                username: p.username,
+                password: p.password,
+              }))
+            : [],
         }
       : null,
     chatgptProject: {

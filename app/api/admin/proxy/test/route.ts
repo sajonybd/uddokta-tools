@@ -1,134 +1,14 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import http from "node:http";
-import https from "node:https";
-import tls from "node:tls";
-
-function testHttpConnectProxy({
-  scheme,
-  host,
-  port,
-  username,
-  password,
-}: {
-  scheme: "http" | "https";
-  host: string;
-  port: number;
-  username: string;
-  password: string;
-}): Promise<{ ok: boolean; statusCode?: number; ip?: string; loc?: string; error?: string }> {
-  return new Promise((resolve) => {
-    const authHeader =
-      username || password
-        ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
-        : null;
-
-    const connectHeaders: Record<string, string> = {
-      Host: "chatgpt.com:443",
-    };
-    if (authHeader) {
-      connectHeaders["Proxy-Authorization"] = authHeader;
-    }
-
-    const requestFn = scheme === "https" ? https.request : http.request;
-    const req = requestFn({
-      host,
-      port,
-      method: "CONNECT",
-      path: "chatgpt.com:443",
-      headers: connectHeaders,
-      timeout: 10000,
-    });
-
-    req.on("timeout", () => {
-      req.destroy();
-      resolve({ ok: false, error: "Proxy connection timed out after 10s" });
-    });
-
-    req.on("error", (err: any) => {
-      resolve({ ok: false, error: err?.message || "Failed to connect to proxy" });
-    });
-
-    req.on("connect", (res, socket) => {
-      if (res.statusCode !== 200) {
-        socket.destroy();
-        if (res.statusCode === 407) {
-          resolve({ ok: false, statusCode: 407, error: "Proxy authentication failed (407)" });
-          return;
-        }
-        resolve({
-          ok: false,
-          statusCode: res.statusCode,
-          error: `Proxy rejected CONNECT tunnel with HTTP ${res.statusCode}`,
-        });
-        return;
-      }
-
-      const tlsSocket = tls.connect(
-        {
-          socket,
-          servername: "chatgpt.com",
-        },
-        () => {
-          const traceReq = https.request(
-            {
-              hostname: "chatgpt.com",
-              path: "/cdn-cgi/trace",
-              method: "GET",
-              createConnection: () => tlsSocket,
-              headers: {
-                Host: "chatgpt.com",
-                "User-Agent":
-                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-              },
-              timeout: 10000,
-            },
-            (traceRes) => {
-              let body = "";
-              traceRes.on("data", (chunk) => {
-                body += chunk.toString();
-              });
-              traceRes.on("end", () => {
-                tlsSocket.destroy();
-                const ipMatch = body.match(/^ip=(.+)$/m);
-                const locMatch = body.match(/^loc=(.+)$/m);
-                if (ipMatch) {
-                  resolve({
-                    ok: true,
-                    statusCode: traceRes.statusCode,
-                    ip: ipMatch[1].trim(),
-                    loc: locMatch?.[1]?.trim() || "",
-                  });
-                } else {
-                  resolve({
-                    ok: traceRes.statusCode ? traceRes.statusCode < 500 : true,
-                    statusCode: traceRes.statusCode,
-                    ip: "Connected",
-                  });
-                }
-              });
-            }
-          );
-
-          traceReq.on("error", (err: any) => {
-            tlsSocket.destroy();
-            resolve({ ok: false, error: err?.message || "Tunnel TLS request failed" });
-          });
-
-          traceReq.end();
-        }
-      );
-
-      tlsSocket.on("error", (err: any) => {
-        socket.destroy();
-        resolve({ ok: false, error: err?.message || "TLS handshake failed through proxy" });
-      });
-    });
-
-    req.end();
-  });
-}
+import dbConnect from "@/lib/mongodb";
+import Setting from "@/models/Setting";
+import {
+  proxyIdentityKey,
+  sanitizeProxyPool,
+  testHttpConnectProxy,
+  type ProxyPoolEntry,
+} from "@/lib/proxy-pool";
 
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
@@ -139,6 +19,92 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
+
+    // Batch mode: test every enabled proxy in the pool and promote the first healthy one
+    if (body?.testAll) {
+      await dbConnect();
+      const setting = await Setting.findOne({});
+      if (!setting) {
+        return NextResponse.json({ ok: false, error: "Settings not found" }, { status: 404 });
+      }
+
+      const incomingPool: ProxyPoolEntry[] = Array.isArray(body?.pool)
+        ? sanitizeProxyPool(body.pool)
+        : sanitizeProxyPool((setting as any).chatgptProxyPool);
+
+      const cooldownHours = Math.max(1, Number((setting as any).chatgptProxyCooldownHours || 6));
+      const now = new Date();
+      const results: Array<{ id: string; host: string; port: number; ok: boolean; ip?: string; loc?: string; error?: string }> = [];
+      let firstWorking: ProxyPoolEntry | null = null;
+
+      const updatedPool = await Promise.all(
+        incomingPool.map(async (entry) => {
+          if (!entry.enabled) {
+            return entry;
+          }
+          const res = await testHttpConnectProxy({
+            scheme: entry.scheme,
+            host: entry.host,
+            port: entry.port,
+            username: entry.username,
+            password: entry.password,
+          });
+          results.push({
+            id: entry.id,
+            host: entry.host,
+            port: entry.port,
+            ok: res.ok,
+            ip: res.ip,
+            loc: res.loc,
+            error: res.error,
+          });
+          if (res.ok) {
+            const nextEntry: ProxyPoolEntry = {
+              ...entry,
+              status: "healthy",
+              lastError: "",
+              lastIp: res.ip || "",
+              lastLoc: res.loc || "",
+              lastCheckedAt: now.toISOString(),
+              cooldownUntil: null,
+            };
+            if (!firstWorking) firstWorking = nextEntry;
+            return nextEntry;
+          }
+          const status = res.isQuotaError ? "exhausted" : "error";
+          return {
+            ...entry,
+            status,
+            lastError: res.error || "Failed",
+            lastCheckedAt: now.toISOString(),
+            cooldownUntil: res.isQuotaError
+              ? new Date(now.getTime() + cooldownHours * 60 * 60 * 1000).toISOString()
+              : new Date(now.getTime() + 15 * 60 * 1000).toISOString(),
+          } satisfies ProxyPoolEntry;
+        })
+      );
+
+      (setting as any).chatgptProxyPool = updatedPool;
+      if (firstWorking) {
+        const w = firstWorking as ProxyPoolEntry;
+        setting.chatgptProxyScheme = w.scheme;
+        setting.chatgptProxyHost = w.host;
+        setting.chatgptProxyPort = w.port;
+        setting.chatgptProxyUsername = w.username;
+        setting.chatgptProxyPassword = w.password;
+      }
+      setting.updatedAt = now;
+      await setting.save();
+
+      return NextResponse.json({
+        ok: Boolean(firstWorking),
+        activeProxy: firstWorking,
+        pool: updatedPool,
+        results,
+        error: firstWorking ? undefined : "No working proxies found in pool",
+      });
+    }
+
     const scheme = body?.scheme === "https" ? "https" : "http";
     const host = String(body?.host || "").trim();
     const port = parseInt(String(body?.port || "0"), 10);
@@ -150,6 +116,35 @@ export async function POST(req: Request) {
     }
 
     const result = await testHttpConnectProxy({ scheme, host, port, username, password });
+
+    // Optionally persist status back to matching pool item if requested
+    if (body?.persistStatus) {
+      await dbConnect();
+      const setting = await Setting.findOne({});
+      if (setting && Array.isArray((setting as any).chatgptProxyPool)) {
+        const targetKey = proxyIdentityKey({ scheme, host, port, username });
+        const cooldownHours = Math.max(1, Number((setting as any).chatgptProxyCooldownHours || 6));
+        const now = new Date();
+        (setting as any).chatgptProxyPool = sanitizeProxyPool((setting as any).chatgptProxyPool).map((p) => {
+          if (proxyIdentityKey(p) !== targetKey) return p;
+          return {
+            ...p,
+            status: result.ok ? "healthy" : result.isQuotaError ? "exhausted" : "error",
+            lastError: result.ok ? "" : result.error || "Failed",
+            lastIp: result.ok ? result.ip || "" : p.lastIp || "",
+            lastLoc: result.ok ? result.loc || "" : p.lastLoc || "",
+            lastCheckedAt: now.toISOString(),
+            cooldownUntil: result.ok
+              ? null
+              : new Date(
+                  now.getTime() + (result.isQuotaError ? cooldownHours * 60 : 15) * 60 * 1000
+                ).toISOString(),
+          };
+        });
+        await setting.save();
+      }
+    }
+
     return NextResponse.json(result, { status: result.ok ? 200 : 502 });
   } catch (error: any) {
     return NextResponse.json({ ok: false, error: error?.message || "Proxy test failed" }, { status: 500 });

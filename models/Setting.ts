@@ -128,6 +128,36 @@ const SettingSchema = new mongoose.Schema({
     type: String,
     default: "",
   },
+  chatgptProxyPool: {
+    type: [
+      {
+        _id: false,
+        id: { type: String, required: true },
+        label: { type: String, default: "" },
+        scheme: { type: String, enum: ["http", "https"], default: "http" },
+        host: { type: String, required: true },
+        port: { type: Number, required: true },
+        username: { type: String, default: "" },
+        password: { type: String, default: "" },
+        enabled: { type: Boolean, default: true },
+        status: {
+          type: String,
+          enum: ["healthy", "exhausted", "error", "unknown"],
+          default: "unknown",
+        },
+        lastError: { type: String, default: "" },
+        lastIp: { type: String, default: "" },
+        lastLoc: { type: String, default: "" },
+        lastCheckedAt: { type: Date, default: null },
+        cooldownUntil: { type: Date, default: null },
+      },
+    ],
+    default: [],
+  },
+  chatgptProxyCooldownHours: {
+    type: Number,
+    default: 6,
+  },
   chatgptProjectIsolationEnabled: {
     type: Boolean,
     default: true,
@@ -235,6 +265,8 @@ if (mongoose.models.Setting) {
       chatgptProxyPort: { type: Number, default: 0 },
       chatgptProxyUsername: { type: String, default: "" },
       chatgptProxyPassword: { type: String, default: "" },
+      chatgptProxyPool: { type: Array, default: [] },
+      chatgptProxyCooldownHours: { type: Number, default: 6 },
       chatgptProjectIsolationEnabled: { type: Boolean, default: true },
       minExtensionVersion: { type: String, default: "2.1.0" },
       requireOfficialExtension: { type: Boolean, default: false },
@@ -243,6 +275,13 @@ if (mongoose.models.Setting) {
         enum: ["both", "official_for_users", "official_only"],
         default: "both",
       },
+    });
+  }
+
+  if (!schema.path('chatgptProxyPool')) {
+    Object.assign(fieldsToAdd, {
+      chatgptProxyPool: { type: Array, default: [] },
+      chatgptProxyCooldownHours: { type: Number, default: 6 },
     });
   }
 
