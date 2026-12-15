@@ -131,7 +131,20 @@ export function getEffectiveProxyCandidates(setting: any): ProxyPoolEntry[] {
   const available = enabled.filter((p) => !isProxyOnCooldown(p, nowMs));
   const cooledDown = enabled.filter((p) => isProxyOnCooldown(p, nowMs));
 
+  const primaryKey =
+    primaryHost && Number.isFinite(primaryPort) && primaryPort > 0 && primaryPort <= 65535
+      ? proxyIdentityKey({
+          scheme: setting?.chatgptProxyScheme === "https" ? "https" : "http",
+          host: primaryHost,
+          port: primaryPort,
+          username: typeof setting?.chatgptProxyUsername === "string" ? setting.chatgptProxyUsername : "",
+        })
+      : "";
+
   const rank = (p: ProxyPoolEntry) => {
+    if (primaryKey && proxyIdentityKey(p) === primaryKey && p.status !== "exhausted" && p.status !== "error") {
+      return -1;
+    }
     if (p.status === "healthy") return 0;
     if (p.status === "unknown") return 1;
     if (p.status === "error") return 2;
