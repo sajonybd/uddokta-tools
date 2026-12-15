@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Loader2, Save, RefreshCw, BarChart, Facebook, MousePointerClick, Palette, Phone, Percent, Shield, Plus, Trash2, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Loader2, Save, RefreshCw, BarChart, Facebook, MousePointerClick, Palette, Phone, Percent, Shield, Plus, Trash2, CheckCircle2, AlertTriangle, Copy } from "lucide-react";
 import { toast } from "@/components/ui/use-toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
@@ -160,6 +160,7 @@ export default function SettingsPage() {
     chatgptProxyPassword: "",
     chatgptProxyPool: [] as ProxyPoolItem[],
     chatgptProxyCooldownHours: 6,
+    proxySheetApiKey: "",
     chatgptProjectIsolationEnabled: true,
     minExtensionVersion: "2.1.0",
     requireOfficialExtension: false,
@@ -210,6 +211,7 @@ export default function SettingsPage() {
             chatgptProxyPassword: data.chatgptProxyPassword || "",
             chatgptProxyPool: Array.isArray(data.chatgptProxyPool) ? data.chatgptProxyPool : [],
             chatgptProxyCooldownHours: data.chatgptProxyCooldownHours ?? 6,
+            proxySheetApiKey: data.proxySheetApiKey || "",
             chatgptProjectIsolationEnabled: data.chatgptProjectIsolationEnabled ?? true,
             minExtensionVersion: data.minExtensionVersion || "2.1.0",
             requireOfficialExtension: Boolean(data.requireOfficialExtension),
@@ -952,6 +954,149 @@ export default function SettingsPage() {
                     })}
                   </div>
                 )}
+              </div>
+
+              <div className="space-y-3 pt-4 border-t">
+                <div>
+                  <Label className="text-sm font-semibold">Google Sheet Live Proxy Test (Apps Script)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Paste this script into Google Sheets → Extensions → Apps Script to live-test your proxy rows directly in Column H.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    readOnly
+                    value={settings.proxySheetApiKey || "Loading key..."}
+                    className="font-mono text-xs flex-1 min-w-[220px]"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!settings.proxySheetApiKey}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(settings.proxySheetApiKey);
+                        toast({ title: "Copied Sheet API Key" });
+                      } catch {}
+                    }}
+                  >
+                    <Copy className="mr-1.5 h-3.5 w-3.5" />
+                    Copy Key
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!settings.proxySheetApiKey}
+                    onClick={async () => {
+                      const origin = typeof window !== "undefined" ? window.location.origin : "https://tools.uddoktabd.com";
+                      const scriptText = `const PROXY_TEST_ENDPOINT = "${origin}/api/proxy/sheet-test";
+const PROXY_SHEET_KEY = "${settings.proxySheetApiKey}";
+const PROXY_COL = 7;  // Column G (http://user:pass@host:port)
+const STATUS_COL = 8; // Column H (Live Status)
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("Proxy Tools")
+    .addItem("Test All Proxies (Col G -> H)", "testAllProxies")
+    .addToUi();
+}
+
+function TEST_PROXY(proxyUrl) {
+  if (!proxyUrl) return "";
+  const res = UrlFetchApp.fetch(PROXY_TEST_ENDPOINT, {
+    method: "post",
+    contentType: "application/json",
+    payload: JSON.stringify({ key: PROXY_SHEET_KEY, proxy: String(proxyUrl).trim() }),
+    muteHttpExceptions: true,
+  });
+  const data = JSON.parse(res.getContentText() || "{}");
+  return data.ok ? "OK: " + (data.ip || "Connected") + (data.loc ? " (" + data.loc + ")" : "") : (data.statusText || data.error || "Failed");
+}
+
+function testAllProxies() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+
+  const values = sheet.getRange(2, PROXY_COL, lastRow - 1, 1).getValues();
+  const batchSize = 15;
+  for (let i = 0; i < values.length; i += batchSize) {
+    const chunk = values.slice(i, i + batchSize).map((r) => String(r[0] || "").trim());
+    const nonEmptyIndices = [];
+    const proxiesToSend = [];
+    chunk.forEach((p, idx) => {
+      if (p) {
+        nonEmptyIndices.push(idx);
+        proxiesToSend.push(p);
+      }
+    });
+    if (!proxiesToSend.length) continue;
+
+    sheet.getRange(2 + i, STATUS_COL, chunk.length, 1).setValues(
+      chunk.map((p) => [p ? "Testing..." : ""])
+    );
+    SpreadsheetApp.flush();
+
+    const res = UrlFetchApp.fetch(PROXY_TEST_ENDPOINT, {
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify({ key: PROXY_SHEET_KEY, proxies: proxiesToSend }),
+      muteHttpExceptions: true,
+    });
+    const json = JSON.parse(res.getContentText() || "{}");
+    const results = Array.isArray(json.results) ? json.results : [];
+
+    nonEmptyIndices.forEach((localIdx, resIdx) => {
+      const r = results[resIdx] || {};
+      const cell = sheet.getRange(2 + i + localIdx, STATUS_COL);
+      cell.setValue(r.statusText || r.error || "Failed");
+      if (r.ok) {
+        cell.setBackground("#dcfce7").setFontColor("#166534");
+      } else if (r.statusCode === 402 || r.isQuotaError) {
+        cell.setBackground("#fef3c7").setFontColor("#92400e");
+      } else {
+        cell.setBackground("#fee2e2").setFontColor("#991b1b");
+      }
+    });
+  }
+}`;
+                      try {
+                        await navigator.clipboard.writeText(scriptText);
+                        toast({
+                          title: "Copied Google Apps Script",
+                          description: "Paste into Google Sheets → Extensions → Apps Script and save.",
+                        });
+                      } catch {}
+                    }}
+                  >
+                    <Copy className="mr-1.5 h-3.5 w-3.5" />
+                    Copy Apps Script
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch('/api/admin/settings', {
+                          method: 'PUT',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ regenerateProxySheetApiKey: true }),
+                        });
+                        if (res.ok) {
+                          const updated = await res.json();
+                          setSettings((prev) => ({ ...prev, proxySheetApiKey: updated.proxySheetApiKey || "" }));
+                          toast({ title: "Regenerated Sheet API Key" });
+                        }
+                      } catch {}
+                    }}
+                  >
+                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                    Regenerate
+                  </Button>
+                </div>
               </div>
             </CardContent>
           </Card>

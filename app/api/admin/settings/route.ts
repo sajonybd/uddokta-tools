@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "node:crypto";
 import dbConnect from "@/lib/mongodb";
 import Setting from "@/models/Setting";
 import { getServerSession } from "next-auth";
@@ -21,6 +22,10 @@ export async function GET(req: Request) {
     let setting = await Setting.findOne({});
     if (!setting) {
       setting = await Setting.create({});
+    }
+    if (!setting.proxySheetApiKey) {
+      setting.proxySheetApiKey = crypto.randomBytes(24).toString("hex");
+      await setting.save();
     }
     return NextResponse.json(setting);
   } catch (error) {
@@ -58,6 +63,11 @@ export async function PUT(req: Request) {
         data.extensionAccessMode = "both";
         data.requireOfficialExtension = false;
       }
+    }
+
+    if (data.regenerateProxySheetApiKey === true) {
+      data.proxySheetApiKey = crypto.randomBytes(24).toString("hex");
+      delete data.regenerateProxySheetApiKey;
     }
 
     let setting = await Setting.findOne({});

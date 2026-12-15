@@ -158,6 +158,10 @@ const SettingSchema = new mongoose.Schema({
     type: Number,
     default: 6,
   },
+  proxySheetApiKey: {
+    type: String,
+    default: "",
+  },
   chatgptProjectIsolationEnabled: {
     type: Boolean,
     default: true,
@@ -282,6 +286,12 @@ if (mongoose.models.Setting) {
     Object.assign(fieldsToAdd, {
       chatgptProxyPool: { type: Array, default: [] },
       chatgptProxyCooldownHours: { type: Number, default: 6 },
+    });
+  }
+
+  if (!schema.path('proxySheetApiKey')) {
+    Object.assign(fieldsToAdd, {
+      proxySheetApiKey: { type: String, default: "" },
     });
   }
 
