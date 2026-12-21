@@ -95,49 +95,89 @@ export function isProxyOnCooldown(entry: Pick<ProxyPoolEntry, "cooldownUntil" | 
   return Number.isFinite(cd) && cd > nowMs;
 }
 
-export function getEffectiveProxyCandidates(setting: any): ProxyPoolEntry[] {
-  const nowMs = Date.now();
-  const pool = sanitizeProxyPool(setting?.chatgptProxyPool);
-  const seen = new Set(pool.map((p) => proxyIdentityKey(p)));
+export interface NormalizedProxySource {
+  enabled: boolean;
+  scheme: "http" | "https";
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  pool: ProxyPoolEntry[];
+  cooldownHours: number;
+}
 
-  const primaryHost = typeof setting?.chatgptProxyHost === "string" ? setting.chatgptProxyHost.trim() : "";
-  const primaryPort = parseInt(String(setting?.chatgptProxyPort || "0"), 10);
-  const combined = [...pool];
+export function extractProxySourceFromSetting(setting: any): NormalizedProxySource {
+  const port = parseInt(String(setting?.chatgptProxyPort || "0"), 10);
+  return {
+    enabled: Boolean(setting?.chatgptProxyEnabled),
+    scheme: setting?.chatgptProxyScheme === "https" ? "https" : "http",
+    host: typeof setting?.chatgptProxyHost === "string" ? setting.chatgptProxyHost.trim() : "",
+    port: Number.isFinite(port) && port > 0 && port <= 65535 ? port : 0,
+    username: typeof setting?.chatgptProxyUsername === "string" ? setting.chatgptProxyUsername : "",
+    password: typeof setting?.chatgptProxyPassword === "string" ? setting.chatgptProxyPassword : "",
+    pool: sanitizeProxyPool(setting?.chatgptProxyPool),
+    cooldownHours: Math.max(1, Number(setting?.chatgptProxyCooldownHours || 6)),
+  };
+}
 
-  if (primaryHost && Number.isFinite(primaryPort) && primaryPort > 0 && primaryPort <= 65535) {
-    const primary: ProxyPoolEntry = {
-      id: "primary",
-      label: "Primary",
-      scheme: setting?.chatgptProxyScheme === "https" ? "https" : "http",
-      host: primaryHost,
-      port: primaryPort,
-      username: typeof setting?.chatgptProxyUsername === "string" ? setting.chatgptProxyUsername : "",
-      password: typeof setting?.chatgptProxyPassword === "string" ? setting.chatgptProxyPassword : "",
-      enabled: true,
-      status: "unknown",
-      lastError: "",
-      lastIp: "",
-      lastLoc: "",
-      lastCheckedAt: null,
-      cooldownUntil: null,
-    };
-    const pKey = proxyIdentityKey(primary);
-    if (!seen.has(pKey)) {
-      combined.unshift(primary);
+export function extractProxySourceFromTool(tool: any, fallbackCooldownHours = 6): NormalizedProxySource {
+  const port = parseInt(String(tool?.proxyPort || "0"), 10);
+  return {
+    enabled: tool?.proxyEnabled !== false,
+    scheme: tool?.proxyScheme === "https" ? "https" : "http",
+    host: typeof tool?.proxyHost === "string" ? tool.proxyHost.trim() : "",
+    port: Number.isFinite(port) && port > 0 && port <= 65535 ? port : 0,
+    username: typeof tool?.proxyUsername === "string" ? tool.proxyUsername : "",
+    password: typeof tool?.proxyPassword === "string" ? tool.proxyPassword : "",
+    pool: sanitizeProxyPool(tool?.proxyPool),
+    cooldownHours: Math.max(1, Number(tool?.proxyCooldownHours || fallbackCooldownHours || 6)),
+  };
+}
+
+export function buildPoolWithPrimary(source: NormalizedProxySource): ProxyPoolEntry[] {
+  let pool = sanitizeProxyPool(source.pool);
+  if (source.host && source.port > 0 && source.port <= 65535) {
+    const primaryKey = proxyIdentityKey({
+      scheme: source.scheme,
+      host: source.host,
+      port: source.port,
+      username: source.username,
+    });
+    if (!pool.some((p) => proxyIdentityKey(p) === primaryKey)) {
+      pool = sanitizeProxyPool([
+        {
+          id: "primary",
+          label: "Primary",
+          scheme: source.scheme,
+          host: source.host,
+          port: source.port,
+          username: source.username,
+          password: source.password,
+          enabled: true,
+          status: "unknown",
+        },
+        ...pool,
+      ]);
     }
   }
+  return pool;
+}
+
+export function getEffectiveProxyCandidatesFromSource(source: NormalizedProxySource): ProxyPoolEntry[] {
+  const nowMs = Date.now();
+  const combined = buildPoolWithPrimary(source);
 
   const enabled = combined.filter((p) => p.enabled);
   const available = enabled.filter((p) => !isProxyOnCooldown(p, nowMs));
   const cooledDown = enabled.filter((p) => isProxyOnCooldown(p, nowMs));
 
   const primaryKey =
-    primaryHost && Number.isFinite(primaryPort) && primaryPort > 0 && primaryPort <= 65535
+    source.host && source.port > 0 && source.port <= 65535
       ? proxyIdentityKey({
-          scheme: setting?.chatgptProxyScheme === "https" ? "https" : "http",
-          host: primaryHost,
-          port: primaryPort,
-          username: typeof setting?.chatgptProxyUsername === "string" ? setting.chatgptProxyUsername : "",
+          scheme: source.scheme,
+          host: source.host,
+          port: source.port,
+          username: source.username,
         })
       : "";
 
@@ -155,18 +195,173 @@ export function getEffectiveProxyCandidates(setting: any): ProxyPoolEntry[] {
   return [...available, ...cooledDown];
 }
 
+export function getEffectiveProxyCandidates(setting: any): ProxyPoolEntry[] {
+  return getEffectiveProxyCandidatesFromSource(extractProxySourceFromSetting(setting));
+}
+
+export async function verifyAndRotateProxyPool({
+  source,
+  failedKey,
+  clientError,
+  timeoutMs = 5000,
+  forceRotate = false,
+}: {
+  source: NormalizedProxySource;
+  failedKey?: string;
+  clientError?: string;
+  timeoutMs?: number;
+  forceRotate?: boolean;
+}): Promise<{
+  verifiedFailed: boolean;
+  rotated: boolean;
+  pool: ProxyPoolEntry[];
+  promoted: ProxyPoolEntry | null;
+  activeResult: ProxyTestResult | null;
+}> {
+  let pool = buildPoolWithPrimary(source);
+  const targetKey =
+    failedKey ||
+    (source.host && source.port > 0
+      ? proxyIdentityKey({
+          scheme: source.scheme,
+          host: source.host,
+          port: source.port,
+          username: source.username,
+        })
+      : "");
+
+  const targetEntry = pool.find((p) => proxyIdentityKey(p) === targetKey);
+  if (!targetEntry) {
+    return { verifiedFailed: false, rotated: false, pool, promoted: null, activeResult: null };
+  }
+
+  const now = new Date();
+  const verifyFailed = await testHttpConnectProxy({
+    scheme: targetEntry.scheme,
+    host: targetEntry.host,
+    port: targetEntry.port,
+    username: targetEntry.username,
+    password: targetEntry.password,
+    timeoutMs,
+  });
+
+  if (verifyFailed.ok && !forceRotate) {
+    pool = pool.map((p) =>
+      proxyIdentityKey(p) === targetKey
+        ? {
+            ...p,
+            status: "healthy",
+            lastError: "",
+            lastIp: verifyFailed.ip || p.lastIp || "",
+            lastLoc: verifyFailed.loc || p.lastLoc || "",
+            lastCheckedAt: now.toISOString(),
+            cooldownUntil: null,
+          }
+        : p
+    );
+    return { verifiedFailed: false, rotated: false, pool, promoted: null, activeResult: verifyFailed };
+  }
+
+  if (verifyFailed.ok) {
+    return { verifiedFailed: false, rotated: false, pool, promoted: null, activeResult: verifyFailed };
+  }
+
+  const cooldownMs = verifyFailed.isQuotaError
+    ? source.cooldownHours * 60 * 60 * 1000
+    : 15 * 60 * 1000;
+
+  pool = pool.map((p) =>
+    proxyIdentityKey(p) === targetKey
+      ? {
+          ...p,
+          status: verifyFailed.isQuotaError ? "exhausted" : "error",
+          lastError: verifyFailed.error || String(clientError || "Failed"),
+          lastCheckedAt: now.toISOString(),
+          cooldownUntil: new Date(now.getTime() + cooldownMs).toISOString(),
+        }
+      : p
+  );
+
+  // Prefer enabled non-cooled candidates first; if all are on cooldown, retry cooled ones too
+  const othersEnabled = pool.filter((p) => p.enabled && proxyIdentityKey(p) !== targetKey);
+  const nonCooled = othersEnabled.filter((p) => !isProxyOnCooldown(p, now.getTime()));
+  const cooled = othersEnabled.filter((p) => isProxyOnCooldown(p, now.getTime()));
+  const candidatesToCheck = (nonCooled.length > 0 ? nonCooled : cooled).slice(0, 10);
+
+  let promoted: ProxyPoolEntry | null = null;
+  if (candidatesToCheck.length > 0) {
+    const checkResults = await Promise.all(
+      candidatesToCheck.map(async (candidate) => ({
+        key: proxyIdentityKey(candidate),
+        candidate,
+        res: await testHttpConnectProxy({
+          scheme: candidate.scheme,
+          host: candidate.host,
+          port: candidate.port,
+          username: candidate.username,
+          password: candidate.password,
+          timeoutMs,
+        }),
+      }))
+    );
+
+    const resultMap = new Map(checkResults.map((r) => [r.key, r.res]));
+    const firstOk = checkResults.find((r) => r.res.ok);
+
+    pool = pool.map((p) => {
+      const k = proxyIdentityKey(p);
+      const r = resultMap.get(k);
+      if (!r) return p;
+      if (r.ok) {
+        const nextEntry: ProxyPoolEntry = {
+          ...p,
+          status: "healthy",
+          lastError: "",
+          lastIp: r.ip || "",
+          lastLoc: r.loc || "",
+          lastCheckedAt: now.toISOString(),
+          cooldownUntil: null,
+        };
+        if (firstOk && k === firstOk.key) {
+          promoted = nextEntry;
+        }
+        return nextEntry;
+      }
+      return {
+        ...p,
+        status: r.isQuotaError ? "exhausted" : "error",
+        lastError: r.error || "Failed",
+        lastCheckedAt: now.toISOString(),
+        cooldownUntil: new Date(
+          now.getTime() + (r.isQuotaError ? source.cooldownHours * 60 : 15) * 60 * 1000
+        ).toISOString(),
+      };
+    });
+  }
+
+  return {
+    verifiedFailed: true,
+    rotated: Boolean(promoted),
+    pool,
+    promoted,
+    activeResult: verifyFailed,
+  };
+}
+
 export function testHttpConnectProxy({
   scheme,
   host,
   port,
   username,
   password,
+  timeoutMs = 10000,
 }: {
   scheme: "http" | "https";
   host: string;
   port: number;
   username: string;
   password: string;
+  timeoutMs?: number;
 }): Promise<ProxyTestResult> {
   return new Promise((resolve) => {
     const authHeader =
@@ -188,12 +383,12 @@ export function testHttpConnectProxy({
       method: "CONNECT",
       path: "chatgpt.com:443",
       headers: connectHeaders,
-      timeout: 10000,
+      timeout: timeoutMs,
     });
 
     req.on("timeout", () => {
       req.destroy();
-      resolve({ ok: false, error: "Proxy connection timed out after 10s" });
+      resolve({ ok: false, error: `Proxy connection timed out after ${Math.round(timeoutMs / 1000)}s` });
     });
 
     req.on("error", (err: any) => {
@@ -234,7 +429,7 @@ export function testHttpConnectProxy({
                 "User-Agent":
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
               },
-              timeout: 10000,
+              timeout: timeoutMs,
             },
             (traceRes) => {
               let body = "";

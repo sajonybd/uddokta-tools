@@ -8,6 +8,9 @@ import Tool from "@/models/Tool";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import AdminActivityLog from "@/models/AdminActivityLog";
+import PaymentAccount from "@/models/PaymentAccount";
+import LedgerTransaction from "@/models/LedgerTransaction";
+import { getBdtExchangeRate, normalizeAmounts } from "@/lib/ledger-utils";
 
 // Middleware check helper
 const checkAdmin = async () => {
@@ -23,9 +26,11 @@ export async function GET(req: Request) {
     await checkAdmin();
     void Package.modelName;
     void Tool.modelName;
+    void PaymentAccount.modelName;
     const orders = await Order.find({})
         .populate('user', 'name email')
         .populate('items.package', 'name price')
+        .populate('paymentAccountId', 'name provider accountNumber accountType currency')
         .sort({ createdAt: -1 });
     return NextResponse.json(orders);
   } catch (error) {
@@ -57,8 +62,8 @@ function calculateDurationDays(item: any, targetItem: any) {
 export async function PUT(req: Request) {
     await dbConnect();
     try {
-        await checkAdmin();
-        const { orderId, status, adminNote } = await req.json();
+        const adminUser = await checkAdmin();
+        const { orderId, status, adminNote, paymentAccountId } = await req.json();
 
         // Helper to count active users for a tool
         const getActiveUserCountForTool = async (toolId: string) => {
@@ -176,6 +181,59 @@ export async function PUT(req: Request) {
                 } catch (affErr) {
                     console.error("Failed to process affiliate commission:", affErr);
                 }
+
+                // Auto-record credit in LedgerTransaction for paid orders
+                if (Number(order.finalAmount || 0) > 0 && order.paymentMethod !== 'free') {
+                    try {
+                        const existingTx = await LedgerTransaction.findOne({ orderId: order._id, type: "credit" });
+                        if (!existingTx) {
+                            const rate = await getBdtExchangeRate();
+                            const amounts = normalizeAmounts({
+                                amountUSD: Number(order.finalAmount || 0),
+                                currency: "USD",
+                                exchangeRate: rate,
+                            });
+                            const chosenAccountId = paymentAccountId || order.paymentAccountId || null;
+                            let provider = order.paymentProvider || "";
+                            if (chosenAccountId && !provider) {
+                                const acc = (await PaymentAccount.findById(chosenAccountId).lean()) as any;
+                                if (acc) provider = acc.provider || "";
+                            }
+                            const itemNames = (order.items || []).map((it: any) => it.name).filter(Boolean).join(", ");
+                            const firstItem = order.items?.[0];
+                            const totalMonths = Number(firstItem?.durationMonths || 1);
+                            const approxDays = totalMonths * 30;
+                            const orderUser = (await User.findById(order.user).select("name email").lean()) as any;
+                            await LedgerTransaction.create({
+                                type: "credit",
+                                category: "subscription_sale",
+                                accountId: chosenAccountId,
+                                amountBDT: amounts.amountBDT,
+                                amountUSD: amounts.amountUSD,
+                                originalCurrency: "USD",
+                                exchangeRate: amounts.exchangeRate,
+                                date: new Date(),
+                                description: `Order approved: ${itemNames || "Subscription"}`,
+                                userId: order.user,
+                                orderId: order._id,
+                                customerName: orderUser?.name || orderUser?.email || "",
+                                toolId: firstItem?.itemType === "Tool" ? firstItem.package : null,
+                                toolName: itemNames || "",
+                                durationDays: approxDays,
+                                durationLabel: totalMonths === 1 ? "1 Month" : `${totalMonths} Months`,
+                                paymentProvider: provider,
+                                senderNumber: order.senderNumber || "",
+                                trxId: order.trxId || order.paymentProof || "",
+                                smsText: order.proofSms || "",
+                                proofImage: order.proofImage || "",
+                                notes: adminNote || "",
+                                createdBy: adminUser.id || adminUser._id || null,
+                            });
+                        }
+                    } catch (ledgerErr) {
+                        console.error("Failed to record order credit in ledger:", ledgerErr);
+                    }
+                }
             }
             // Case 2: Revoking (Approved -> Rejected or Approved -> Pending)
             else if (oldStatus === 'approved' && (newStatus === 'rejected' || newStatus === 'pending')) {
@@ -211,10 +269,20 @@ export async function PUT(req: Request) {
                 } catch (affErr) {
                     console.error("Failed to revoke affiliate commission:", affErr);
                 }
+                try {
+                    await LedgerTransaction.deleteMany({ orderId: order._id, type: "credit" });
+                } catch (ledgerErr) {
+                    console.error("Failed to remove revoked order ledger entry:", ledgerErr);
+                }
             }
         }
 
         order.status = newStatus;
+        if (paymentAccountId) {
+            order.paymentAccountId = paymentAccountId;
+            const acc = (await PaymentAccount.findById(paymentAccountId).lean()) as any;
+            if (acc) order.paymentProvider = acc.provider || order.paymentProvider || "";
+        }
         if (adminNote) order.adminNote = adminNote;
         await order.save();
 

@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const manifest = chrome.runtime.getManifest();
       versionEl.textContent = `v${manifest.version}`;
     } catch (e) {
-      versionEl.textContent = 'v2.1.6';
+      versionEl.textContent = 'v2.1.7';
     }
   }
 
@@ -49,7 +49,14 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (proxyStatusEl) {
-      if (res.proxyEnabled && res.proxyControlled) {
+      if (res.proxyRestartRequired) {
+        proxyStatusEl.textContent = 'Restart Chrome';
+        proxyStatusEl.className = 'status-badge warn';
+        if (proxyTestResultEl && !proxyTestResultEl.classList.contains('visible')) {
+          proxyTestResultEl.className = 'proxy-test-result visible err';
+          proxyTestResultEl.textContent = 'Proxy rotated to a fresh account on the same host:port. Restart Chrome once to apply.';
+        }
+      } else if (res.proxyEnabled && res.proxyControlled) {
         proxyStatusEl.textContent = 'Active (PAC)';
         proxyStatusEl.className = 'status-badge ok';
       } else if (res.proxyEnabled) {

@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/auth";
 
 import Package from "@/models/Package";
 import ChatGptProject from "@/models/ChatGptProject";
+import { sanitizeProxyPool } from "@/lib/proxy-pool";
 
 export async function GET(req: Request, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
@@ -35,6 +36,27 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
   await dbConnect();
   const body = await req.json();
   const { price, interval, resetChatGptProjects, ...otherData } = body;
+
+  if (typeof otherData.proxyPort !== "undefined") {
+    const p = parseInt(String(otherData.proxyPort), 10);
+    otherData.proxyPort = Number.isFinite(p) && p > 0 && p <= 65535 ? p : 0;
+  }
+  if (typeof otherData.proxyHost === "string") {
+    otherData.proxyHost = otherData.proxyHost.trim();
+  }
+  if (typeof otherData.proxyScheme === "string") {
+    otherData.proxyScheme = otherData.proxyScheme === "https" ? "https" : "http";
+  }
+  if (Array.isArray(otherData.proxyPool)) {
+    otherData.proxyPool = sanitizeProxyPool(otherData.proxyPool);
+  }
+  if (typeof otherData.proxyCooldownHours !== "undefined") {
+    const cd = Number(otherData.proxyCooldownHours);
+    otherData.proxyCooldownHours = Number.isFinite(cd) && cd >= 1 && cd <= 72 ? Math.round(cd) : 6;
+  }
+  if (typeof otherData.extensionUserAgent === "string") {
+    otherData.extensionUserAgent = otherData.extensionUserAgent.trim();
+  }
   console.log("PATCH Tool:", params.id, "Body:", body);
 
   try {

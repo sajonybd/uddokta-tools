@@ -126,6 +126,7 @@ UddoktaBD
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 2.1.7 | 2026-12-21 | Fixed `onAuthRequired` credential selection bug when multiple Webshare accounts share the same `host:port`, added expanded proxy error detection with soft-error verification, PAC reset/nonce + `handlerBehaviorChanged()`, always-notify server rotation, per-tool (`activeToolId`) unique proxy & User-Agent support, and server-side auto-heal on sync. | Ready |
 | 2.1.6 | 2026-12-15 | Added automatic multi-proxy failover in `background.js` (`onErrorOccurred` + per-host `onAuthRequired` credential matching + `/api/extension/proxy-failover` server rotation) so when a free proxy hits HTTP 402 / quota exhaustion, traffic immediately switches to the next working proxy in the pool. | Ready |
 | 2.1.5 | 2026-12-08 | Updated PAC proxy routing so only `chatgpt.com` and `openai.com` pass through the proxy while static assets (`oaistatic.com`) and file downloads/uploads (`oaiusercontent.com`) go `DIRECT` for faster loads and reliable downloads. | Submitted |
 | 2.1.4 | 2026-12-08 | Fixed ChatGPT file downloads (`/backend-api/conversation/<id>/interpreter/download`, `/backend-api/estuary/`, `/backend-api/files/`, `blob:` / `<a download>`, and multi-hop `onAuthRequired` proxy redirects) so downloads are never intercepted or aborted. | Submitted |

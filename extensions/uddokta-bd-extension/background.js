@@ -336,10 +336,15 @@ async function handleApplyToolAccess(payload) {
   }
 
   if (payload.extensionConfig) {
-    await applyAndSaveExtensionConfig(payload.extensionConfig);
+    const incomingCfg =
+      payload.toolId && !payload.extensionConfig.activeToolId
+        ? { ...payload.extensionConfig, activeToolId: String(payload.toolId) }
+        : payload.extensionConfig;
+    await applyAndSaveExtensionConfig(incomingCfg);
     await chrome.storage.local.set({
       uddoktabd_last_sync: Date.now(),
       uddoktabd_sync_status: "synced",
+      uddoktabd_proxy_restart_required: false,
     });
   }
 
@@ -476,14 +481,27 @@ const TOOL_REQUEST_DOMAINS = [
 
 const UA_RULE_ID = 1001;
 const proxyAuthRetries = new Map();
-const PROXY_TUNNEL_ERRORS = new Set([
+const HARD_PROXY_TUNNEL_ERRORS = new Set([
   "net::ERR_TUNNEL_CONNECTION_FAILED",
   "net::ERR_PROXY_CONNECTION_FAILED",
   "net::ERR_PROXY_AUTH_UNSUPPORTED",
+  "net::ERR_UNEXPECTED_PROXY_AUTH",
   "net::ERR_MANDATORY_PROXY_CONFIGURATION_FAILED",
+  "net::ERR_PROXY_CERTIFICATE_INVALID",
+]);
+const SOFT_PROXY_ERRORS = new Set([
+  "net::ERR_HTTP_RESPONSE_CODE_FAILURE",
+  "net::ERR_EMPTY_RESPONSE",
+  "net::ERR_CONNECTION_CLOSED",
+  "net::ERR_CONNECTION_RESET",
+  "net::ERR_TIMED_OUT",
+  "net::ERR_CONNECTION_TIMED_OUT",
 ]);
 let proxyFailoverPromise = null;
 let lastProxyFailoverAt = 0;
+let pendingMainFrameReloadTabId = null;
+let pacRevision = 0;
+let lastAppliedProxyKey = null;
 
 function getProxyKey(p) {
   const scheme = p?.scheme === "https" ? "https" : "http";
@@ -583,7 +601,7 @@ async function clearProxySettings() {
   }
 }
 
-async function applyProxySettings(proxyConfig) {
+async function applyProxySettings(proxyConfig, options = {}) {
   if (!chrome.proxy?.settings?.set) return;
 
   const host = String(proxyConfig?.host || "").trim().replace(/[^a-zA-Z0-9.\-:[\]]/g, "");
@@ -591,12 +609,27 @@ async function applyProxySettings(proxyConfig) {
   const enabled = Boolean(proxyConfig?.enabled && host && Number.isFinite(port) && port > 0 && port <= 65535);
 
   if (!enabled) {
+    lastAppliedProxyKey = null;
     await clearProxySettings();
     return;
   }
 
+  const nextKey = getProxyKey(proxyConfig);
+  const proxyChanged = Boolean(options.forceReset || (lastAppliedProxyKey && lastAppliedProxyKey !== nextKey));
+  if (proxyChanged) {
+    proxyAuthRetries.clear();
+    await clearProxySettings();
+    try {
+      if (chrome.webRequest?.handlerBehaviorChanged) {
+        chrome.webRequest.handlerBehaviorChanged();
+      }
+    } catch {}
+  }
+
+  pacRevision += 1;
   const pacDirective = proxyConfig?.scheme === "https" ? "HTTPS" : "PROXY";
   const pacData = `
+    // rev=${pacRevision}-${Date.now()}
     function FindProxyForURL(url, host) {
       host = (host || "").toLowerCase();
       if (
@@ -617,6 +650,7 @@ async function applyProxySettings(proxyConfig) {
       },
       scope: "regular",
     });
+    lastAppliedProxyKey = nextKey;
   } catch (e) {
     console.warn("[UddoktaBD] Failed to apply ChatGPT proxy settings:", e);
   }
@@ -655,6 +689,10 @@ async function applyAndSaveExtensionConfig(incomingConfig) {
       typeof incomingConfig?.isAdmin === "boolean"
         ? incomingConfig.isAdmin
         : Boolean(existing.isAdmin),
+    activeToolId:
+      incomingConfig && Object.prototype.hasOwnProperty.call(incomingConfig, "activeToolId")
+        ? incomingConfig.activeToolId || null
+        : existing.activeToolId || null,
     userAgent:
       typeof incomingConfig?.userAgent === "string" && incomingConfig.userAgent.trim()
         ? incomingConfig.userAgent.trim()
@@ -726,16 +764,29 @@ if (chrome.webRequest?.onAuthRequired) {
           if (proxy?.enabled) {
             const chalHost = String(details.challenger?.host || "").toLowerCase();
             const chalPort = Number(details.challenger?.port || 0);
-            const pool = Array.isArray(proxy.pool) ? proxy.pool : [];
-            const matchedPool =
-              chalHost && chalPort
-                ? pool.find(
-                    (p) =>
-                      String(p?.host || "").toLowerCase() === chalHost &&
-                      Number(p?.port || 0) === chalPort
-                  )
-                : null;
-            const creds = matchedPool || proxy;
+            const activeHost = String(proxy.host || "").toLowerCase();
+            const activePort = Number(proxy.port || 0);
+            const activeMatches =
+              (!chalHost || chalHost === activeHost) &&
+              (!chalPort || chalPort === activePort);
+
+            let creds = null;
+            if (activeMatches && (proxy.username || proxy.password)) {
+              // ALWAYS prioritize the active selected/rotated proxy credentials first.
+              // Critical when multiple Webshare free accounts share the same host:port.
+              creds = proxy;
+            } else {
+              const pool = Array.isArray(proxy.pool) ? proxy.pool : [];
+              const matchedPool =
+                chalHost && chalPort
+                  ? pool.find(
+                      (p) =>
+                        String(p?.host || "").toLowerCase() === chalHost &&
+                        Number(p?.port || 0) === chalPort
+                    )
+                  : null;
+              creds = matchedPool || proxy;
+            }
             if (creds?.username || creds?.password) {
               callback({
                 authCredentials: {
@@ -757,7 +808,52 @@ if (chrome.webRequest?.onAuthRequired) {
   );
 }
 
-async function failoverToNextWorkingProxy(reason) {
+async function notifyBackendProxyFailover(userId, failedEntry, reason, toolId) {
+  if (!userId || !failedEntry?.host || !failedEntry?.port) return null;
+  try {
+    if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
+    const notifyRes = await fetch(`${BACKEND_URL}/api/extension/proxy-failover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: userId,
+        deviceId: currentDeviceId,
+        version: chrome.runtime.getManifest().version,
+        toolId: toolId || null,
+        failedProxy: failedEntry,
+        clientError: String(reason || "tunnel_failed"),
+      }),
+    });
+    if (notifyRes.ok) {
+      return await notifyRes.json().catch(() => null);
+    }
+  } catch {}
+  return null;
+}
+
+async function probeChatGptTrace(timeoutMs = 6000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const traceRes = await fetch(`https://chatgpt.com/cdn-cgi/trace?t=${Date.now()}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (traceRes.ok) {
+      const traceText = await traceRes.text();
+      if (traceText.includes("ip=")) {
+        return { ok: true, traceText };
+      }
+    }
+    return { ok: false, status: traceRes.status };
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, error: err?.message || "probe_failed" };
+  }
+}
+
+async function failoverToNextWorkingProxy(reason, options = {}) {
   if (proxyFailoverPromise) return proxyFailoverPromise;
 
   proxyFailoverPromise = (async () => {
@@ -769,11 +865,20 @@ async function failoverToNextWorkingProxy(reason) {
       ]);
       const config = storage.uddoktabd_extension_config || (await getStoredExtensionConfig());
       const proxy = config?.proxy;
-      const pool = Array.isArray(proxy?.pool) ? proxy.pool : [];
-      if (!proxy?.enabled || pool.length <= 1) {
+      if (!proxy?.enabled) {
         return { ok: false, rotated: false };
       }
 
+      // For softer network errors (e.g. reset/timeout), verify ChatGPT trace really fails first
+      if (options.verifyFirst) {
+        const probe = await probeChatGptTrace(4500);
+        if (probe.ok) {
+          return { ok: true, rotated: false, traceText: probe.traceText };
+        }
+      }
+
+      const pool = Array.isArray(proxy?.pool) ? proxy.pool : [];
+      const activeToolId = config?.activeToolId || proxy?.toolId || null;
       const now = Date.now();
       const cooldowns = { ...(storage.uddoktabd_proxy_cooldowns || {}) };
       const failedEntry = {
@@ -786,12 +891,32 @@ async function failoverToNextWorkingProxy(reason) {
       const failedKey = getProxyKey(failedEntry);
       cooldowns[failedKey] = now + 15 * 60 * 1000;
 
+      // Always ask server to verify & rotate too when pool is small or local tries fail
+      if (pool.length <= 1) {
+        const notifyData = await notifyBackendProxyFailover(storage.uddoktabd_user_id, failedEntry, reason, activeToolId);
+        if (notifyData?.extensionConfig && notifyData.rotated) {
+          lastProxyFailoverAt = Date.now();
+          await applyAndSaveExtensionConfig(notifyData.extensionConfig);
+          await chrome.storage.local.set({
+            uddoktabd_proxy_cooldowns: cooldowns,
+            uddoktabd_proxy_restart_required: Boolean(notifyData.sameHostPortRotated),
+          });
+          return { ok: true, rotated: true, proxy: notifyData.extensionConfig.proxy, restartRequired: Boolean(notifyData.sameHostPortRotated) };
+        }
+        return { ok: false, rotated: false };
+      }
+
       const others = pool.filter((p) => getProxyKey(p) !== failedKey);
       const nonCooled = others.filter((p) => !cooldowns[getProxyKey(p)] || cooldowns[getProxyKey(p)] <= now);
       const cooled = others.filter((p) => cooldowns[getProxyKey(p)] > now);
       const orderedCandidates = [...nonCooled, ...cooled];
+      const failedHostPort = `${String(failedEntry.host || "").toLowerCase()}:${Number(failedEntry.port || 0)}`;
 
       for (const candidate of orderedCandidates) {
+        const reorderedPool = [
+          candidate,
+          ...pool.filter((p) => getProxyKey(p) !== getProxyKey(candidate) && getProxyKey(p) !== failedKey),
+        ];
         const nextProxy = {
           ...proxy,
           enabled: true,
@@ -800,66 +925,69 @@ async function failoverToNextWorkingProxy(reason) {
           port: candidate.port,
           username: candidate.username || "",
           password: candidate.password || "",
+          pool: reorderedPool,
         };
         await chrome.storage.local.set({
           uddoktabd_extension_config: { ...config, proxy: nextProxy },
         });
-        await applyProxySettings(nextProxy);
-        await new Promise((r) => setTimeout(r, 120));
+        await applyProxySettings(nextProxy, { forceReset: true });
+        await new Promise((r) => setTimeout(r, 300));
 
-        try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 6000);
-          const traceRes = await fetch("https://chatgpt.com/cdn-cgi/trace", {
-            cache: "no-store",
-            signal: controller.signal,
+        const probe = await probeChatGptTrace(6000);
+        if (probe.ok) {
+          lastProxyFailoverAt = Date.now();
+          await chrome.storage.local.set({
+            uddoktabd_proxy_cooldowns: cooldowns,
+            uddoktabd_proxy_restart_required: false,
           });
-          clearTimeout(timer);
-          if (traceRes.ok) {
-            const traceText = await traceRes.text();
-            if (traceText.includes("ip=")) {
-              lastProxyFailoverAt = Date.now();
-              await chrome.storage.local.set({ uddoktabd_proxy_cooldowns: cooldowns });
-              console.warn(`[UddoktaBD] Proxy failover succeeded: switched to ${candidate.host}:${candidate.port}`);
+          console.warn(`[UddoktaBD] Proxy failover succeeded: switched to ${candidate.host}:${candidate.port} (${candidate.username || "no-auth"})`);
 
-              // Notify backend so all other users also rotate off the exhausted proxy
-              if (storage.uddoktabd_user_id) {
-                try {
-                  if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
-                  const notifyRes = await fetch(`${BACKEND_URL}/api/extension/proxy-failover`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      uid: storage.uddoktabd_user_id,
-                      deviceId: currentDeviceId,
-                      version: chrome.runtime.getManifest().version,
-                      failedProxy: failedEntry,
-                      clientError: String(reason || "tunnel_failed"),
-                    }),
-                  });
-                  if (notifyRes.ok) {
-                    const notifyData = await notifyRes.json().catch(() => null);
-                    if (notifyData?.extensionConfig && notifyData.rotated) {
-                      await applyAndSaveExtensionConfig(notifyData.extensionConfig);
-                    }
-                  }
-                } catch {}
-              }
-
-              return { ok: true, rotated: true, proxy: nextProxy, traceText };
-            }
+          const notifyData = await notifyBackendProxyFailover(storage.uddoktabd_user_id, failedEntry, reason, activeToolId);
+          if (notifyData?.extensionConfig && notifyData.rotated) {
+            await applyAndSaveExtensionConfig(notifyData.extensionConfig);
           }
-        } catch {}
+          return { ok: true, rotated: true, proxy: nextProxy, traceText: probe.traceText };
+        }
 
         cooldowns[getProxyKey(candidate)] = Date.now() + 15 * 60 * 1000;
       }
 
-      // All proxies failed (likely local internet outage) -> restore original proxy config
+      // Local tries all failed (often Chrome HttpAuthCache pinning old user:pass on same host:port).
+      // Still notify the backend so the server verifies & rotates globally!
+      const notifyData = await notifyBackendProxyFailover(storage.uddoktabd_user_id, failedEntry, reason, activeToolId);
+      if (notifyData?.extensionConfig && notifyData.rotated) {
+        lastProxyFailoverAt = Date.now();
+        await applyAndSaveExtensionConfig(notifyData.extensionConfig);
+        const newHostPort = `${String(notifyData.extensionConfig?.proxy?.host || "").toLowerCase()}:${Number(notifyData.extensionConfig?.proxy?.port || 0)}`;
+        const sameHp = Boolean(notifyData.sameHostPortRotated || (failedHostPort && failedHostPort === newHostPort));
+        await chrome.storage.local.set({
+          uddoktabd_proxy_cooldowns: cooldowns,
+          uddoktabd_proxy_restart_required: sameHp,
+        });
+        console.warn(
+          `[UddoktaBD] Server rotated proxy to ${notifyData.extensionConfig?.proxy?.host}:${notifyData.extensionConfig?.proxy?.port} (${notifyData.extensionConfig?.proxy?.username || ""}). Restart required: ${sameHp}`
+        );
+        return {
+          ok: !sameHp,
+          rotated: true,
+          restartRequired: sameHp,
+          proxy: notifyData.extensionConfig.proxy,
+        };
+      }
+
+      // Truly all proxies failed -> restore original proxy config
       await chrome.storage.local.set({ uddoktabd_extension_config: config });
-      await applyProxySettings(proxy);
+      await applyProxySettings(proxy, { forceReset: true });
       return { ok: false, rotated: false };
     } finally {
+      const reloadTabId = pendingMainFrameReloadTabId;
+      pendingMainFrameReloadTabId = null;
       proxyFailoverPromise = null;
+      if (reloadTabId !== null && Date.now() - lastProxyFailoverAt < 5000) {
+        try {
+          await chrome.tabs.reload(reloadTabId);
+        } catch {}
+      }
     }
   })();
 
@@ -869,18 +997,22 @@ async function failoverToNextWorkingProxy(reason) {
 if (chrome.webRequest?.onErrorOccurred) {
   chrome.webRequest.onErrorOccurred.addListener(
     (details) => {
-      if (!PROXY_TUNNEL_ERRORS.has(details.error)) return;
+      const isHard = HARD_PROXY_TUNNEL_ERRORS.has(details.error);
+      const isSoft = SOFT_PROXY_ERRORS.has(details.error);
+      if (!isHard && !isSoft) return;
+
+      if (details.type === "main_frame" && details.tabId >= 0) {
+        pendingMainFrameReloadTabId = details.tabId;
+      }
       if (proxyFailoverPromise) return;
-      if (Date.now() - lastProxyFailoverAt < 5000) return;
+      if (Date.now() - lastProxyFailoverAt < 8000) return;
 
       (async () => {
         const config = await getStoredExtensionConfig();
         if (!config?.proxy?.enabled) return;
-        const pool = Array.isArray(config.proxy.pool) ? config.proxy.pool : [];
-        if (pool.length <= 1) return;
 
-        const res = await failoverToNextWorkingProxy(details.error);
-        if (res?.rotated && details.type === "main_frame" && details.tabId >= 0) {
+        const res = await failoverToNextWorkingProxy(details.error, { verifyFirst: !isHard });
+        if (res?.rotated && !res?.restartRequired && details.type === "main_frame" && details.tabId >= 0) {
           try {
             await chrome.tabs.reload(details.tabId);
           } catch {}
@@ -1184,8 +1316,9 @@ async function purgeAllToolData() {
 
 async function performSync() {
   if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
-  const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_offline_logs"]);
+  const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_offline_logs", "uddoktabd_extension_config"]);
   const currentUserId = storage.uddoktabd_user_id;
+  const activeToolId = storage.uddoktabd_extension_config?.activeToolId || storage.uddoktabd_extension_config?.proxy?.toolId || null;
   
   if (currentUserId) {
     chrome.runtime.setUninstallURL(`${BACKEND_URL}/api/extension/uninstalled?did=${currentDeviceId}&uid=${currentUserId}`);
@@ -1221,6 +1354,7 @@ async function performSync() {
         version: chrome.runtime.getManifest().version,
         extensionId: selfInfo.extId,
         installType: selfInfo.installType,
+        toolId: activeToolId,
         logs: logs
       })
     });
@@ -1294,7 +1428,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ]);
       sendResponse({
         ok: true,
-        version: chrome.runtime.getManifest()?.version || "2.1.6",
+        version: chrome.runtime.getManifest()?.version || "2.1.7",
         id: selfInfo.extId,
         installType: selfInfo.installType,
         isOfficial: selfInfo.isOfficial,
@@ -1311,6 +1445,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             "uddoktabd_extension_config",
             "uddoktabd_last_sync",
             "uddoktabd_sync_status",
+            "uddoktabd_proxy_restart_required",
           ]),
           getSelfExtensionSecurityInfo(),
           scanForVpnExtensions(),
@@ -1338,6 +1473,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           proxyEnabled: Boolean(config?.proxy?.enabled),
           proxyControlled,
           proxyMode,
+          proxyRestartRequired: Boolean(storage.uddoktabd_proxy_restart_required),
           projectName: config?.chatgptProject?.projectName || null,
           hasProject: Boolean(config?.chatgptProject?.projectId),
         });
@@ -1356,6 +1492,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             "uddoktabd_extension_config",
             "uddoktabd_last_sync",
             "uddoktabd_sync_status",
+            "uddoktabd_proxy_restart_required",
           ]),
           getSelfExtensionSecurityInfo(),
           scanForVpnExtensions(),
@@ -1369,13 +1506,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         let chatgptIp = null;
         let chatgptLoc = null;
         let proxyTestError = null;
+        let proxyRestartRequired = false;
         try {
-          const traceRes = await fetch("https://chatgpt.com/cdn-cgi/trace", { cache: "no-store" });
+          const traceRes = await fetch(`https://chatgpt.com/cdn-cgi/trace?t=${Date.now()}`, { cache: "no-store" });
           const traceText = await traceRes.text();
           const ipM = traceText.match(/^ip=(.+)$/m);
           const locM = traceText.match(/^loc=(.+)$/m);
           chatgptIp = ipM ? ipM[1].trim() : null;
           chatgptLoc = locM ? locM[1].trim() : null;
+          if (chatgptIp) {
+            await chrome.storage.local.set({ uddoktabd_proxy_restart_required: false });
+          }
         } catch (err) {
           const failoverRes = await failoverToNextWorkingProxy(err?.message || "sync_test_failed");
           if (failoverRes?.rotated && failoverRes?.traceText) {
@@ -1383,6 +1524,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const locM = failoverRes.traceText.match(/^loc=(.+)$/m);
             chatgptIp = ipM ? ipM[1].trim() : null;
             chatgptLoc = locM ? locM[1].trim() : null;
+          } else if (failoverRes?.restartRequired) {
+            proxyRestartRequired = true;
+            proxyTestError = "Proxy rotated to a fresh quota account on the same host:port. Please restart Chrome once to clear cached proxy auth.";
           } else {
             proxyTestError = err?.message || "ChatGPT trace request failed";
           }
@@ -1400,6 +1544,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           userAgent: config?.userAgent || DEFAULT_USER_AGENT,
           proxyEnabled: Boolean(config?.proxy?.enabled),
           proxyControlled,
+          proxyRestartRequired,
           chatgptIp,
           chatgptLoc,
           proxyTestError,
@@ -1716,7 +1861,7 @@ if (chrome.runtime.onMessageExternal) {
         ]);
         sendResponse({
           type: "PONG",
-          version: chrome.runtime.getManifest()?.version || "2.1.6",
+          version: chrome.runtime.getManifest()?.version || "2.1.7",
           id: selfInfo.extId,
           installType: selfInfo.installType,
           isOfficial: selfInfo.isOfficial,

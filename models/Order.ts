@@ -53,6 +53,31 @@ const OrderSchema = new mongoose.Schema({
   paymentProof: {
     type: String, // URL to uploaded image details or text
   },
+  paymentAccountId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'PaymentAccount',
+    default: null,
+  },
+  paymentProvider: {
+    type: String,
+    default: '',
+  },
+  senderNumber: {
+    type: String,
+    default: '',
+  },
+  trxId: {
+    type: String,
+    default: '',
+  },
+  proofSms: {
+    type: String,
+    default: '',
+  },
+  proofImage: {
+    type: String,
+    default: '',
+  },
   status: {
     type: String,
     enum: ['pending', 'approved', 'rejected'],
@@ -80,6 +105,16 @@ if (mongoose.models.Order) {
             name: { type: String, required: true }
         });
         console.log("Hot-patched Order items schema with name field");
+    }
+    if (!schema.path('paymentAccountId')) {
+        schema.add({
+            paymentAccountId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentAccount', default: null },
+            paymentProvider: { type: String, default: '' },
+            senderNumber: { type: String, default: '' },
+            trxId: { type: String, default: '' },
+            proofSms: { type: String, default: '' },
+            proofImage: { type: String, default: '' },
+        });
     }
 }
 

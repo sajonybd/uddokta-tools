@@ -15,6 +15,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2, Calendar, Trash, Edit, X, Check } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { compressImageFileToDataUrl } from "@/lib/image-upload";
 
 export default function UserSubscriptionsPage() {
   const router = useRouter();
@@ -29,6 +31,15 @@ export default function UserSubscriptionsPage() {
   const [selectedType, setSelectedType] = useState<'Package' | 'Tool'>("Package");
   const [selectedItem, setSelectedItem] = useState<string>("");
   const [selectedDuration, setSelectedDuration] = useState<string>("30");
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [recordPay, setRecordPay] = useState<boolean>(false);
+  const [payAccountId, setPayAccountId] = useState<string>("");
+  const [payCurrency, setPayCurrency] = useState<"BDT" | "USD">("BDT");
+  const [payAmount, setPayAmount] = useState<string>("");
+  const [paySender, setPaySender] = useState<string>("");
+  const [payTrxId, setPayTrxId] = useState<string>("");
+  const [paySms, setPaySms] = useState<string>("");
+  const [payImage, setPayImage] = useState<string>("");
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editFormData, setEditFormData] = useState({ endDate: "", status: "" });
@@ -40,11 +51,16 @@ export default function UserSubscriptionsPage() {
     Promise.all([
         fetch(`/api/admin/users/${id}/subscriptions`).then(res => res.json()),
         fetch('/api/admin/packages').then(res => res.json()),
-        fetch('/api/admin/tools').then(res => res.json())
-    ]).then(([userData, packagesData, toolsData]) => {
+        fetch('/api/admin/tools').then(res => res.json()),
+        fetch('/api/admin/accounts').then(res => (res.ok ? res.json() : []))
+    ]).then(([userData, packagesData, toolsData, accountsData]) => {
         setUser(userData);
         setPackages(packagesData);
         setTools(toolsData);
+        if (Array.isArray(accountsData)) {
+          setAccounts(accountsData);
+          if (accountsData.length > 0) setPayAccountId(accountsData[0]._id);
+        }
         setLoading(false);
     }).catch(err => {
         console.error(err);
@@ -63,7 +79,20 @@ export default function UserSubscriptionsPage() {
               body: JSON.stringify({
                   packageId: selectedItem,
                   itemType: selectedType,
-                  durationDays: selectedDuration
+                  durationDays: selectedDuration,
+                  ...(recordPay && Number(payAmount) > 0
+                    ? {
+                        recordPayment: {
+                          accountId: payAccountId || null,
+                          currency: payCurrency,
+                          amount: Number(payAmount),
+                          senderNumber: paySender,
+                          trxId: payTrxId,
+                          smsText: paySms,
+                          proofImage: payImage,
+                        },
+                      }
+                    : {}),
               })
           });
           
@@ -73,6 +102,12 @@ export default function UserSubscriptionsPage() {
           setUser(updatedUser);
           setSelectedItem(""); 
           setSelectedDuration("30");
+          setPayAmount("");
+          setPaySender("");
+          setPayTrxId("");
+          setPaySms("");
+          setPayImage("");
+          setRecordPay(false);
           alert("Subscription assigned successfully");
       } catch (error) {
           alert("Error assigning subscription");
@@ -277,6 +312,100 @@ export default function UserSubscriptionsPage() {
                                <SelectItem value="36500">Lifetime</SelectItem>
                            </SelectContent>
                        </Select>
+                  </div>
+
+                  <div className="space-y-3 rounded-lg border p-3 bg-muted/20">
+                      <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+                          <input
+                              type="checkbox"
+                              className="h-4 w-4"
+                              checked={recordPay}
+                              onChange={(e) => setRecordPay(e.target.checked)}
+                          />
+                          Record Payment in Accounts Ledger (Credit)
+                      </label>
+                      {recordPay && (
+                          <div className="space-y-2.5 pt-1">
+                              <div className="space-y-1">
+                                  <Label className="text-xs">Receiving Account</Label>
+                                  <Select value={payAccountId || "none"} onValueChange={(v) => setPayAccountId(v === "none" ? "" : v)}>
+                                      <SelectTrigger className="h-9">
+                                          <SelectValue placeholder="Select bKash / Nagad / Rocket / Bank" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                          <SelectItem value="none">Unassigned</SelectItem>
+                                          {accounts.map((acc) => (
+                                              <SelectItem key={acc._id} value={acc._id}>
+                                                  [{String(acc.provider).toUpperCase()}] {acc.name} {acc.accountNumber ? `(${acc.accountNumber})` : ""}
+                                              </SelectItem>
+                                          ))}
+                                      </SelectContent>
+                                  </Select>
+                              </div>
+                              <div className="grid grid-cols-3 gap-2">
+                                  <div className="col-span-2 space-y-1">
+                                      <Label className="text-xs">Amount</Label>
+                                      <Input
+                                          type="number"
+                                          min="0"
+                                          step="0.01"
+                                          placeholder="e.g. 500"
+                                          value={payAmount}
+                                          onChange={(e) => setPayAmount(e.target.value)}
+                                          className="h-9"
+                                      />
+                                  </div>
+                                  <div className="space-y-1">
+                                      <Label className="text-xs">Currency</Label>
+                                      <Select value={payCurrency} onValueChange={(v: any) => setPayCurrency(v)}>
+                                          <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                                          <SelectContent>
+                                              <SelectItem value="BDT">BDT</SelectItem>
+                                              <SelectItem value="USD">USD</SelectItem>
+                                          </SelectContent>
+                                      </Select>
+                                  </div>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                  <Input
+                                      placeholder="Sender Number"
+                                      value={paySender}
+                                      onChange={(e) => setPaySender(e.target.value)}
+                                      className="h-9 text-xs"
+                                  />
+                                  <Input
+                                      placeholder="TRX ID"
+                                      value={payTrxId}
+                                      onChange={(e) => setPayTrxId(e.target.value)}
+                                      className="h-9 text-xs"
+                                  />
+                              </div>
+                              <Textarea
+                                  rows={2}
+                                  placeholder="Optional SMS text / note..."
+                                  value={paySms}
+                                  onChange={(e) => setPaySms(e.target.value)}
+                                  className="text-xs"
+                              />
+                              <Input
+                                  type="file"
+                                  accept="image/*"
+                                  className="text-xs"
+                                  onChange={async (e) => {
+                                      const f = e.target.files?.[0];
+                                      if (!f) return;
+                                      try {
+                                          setPayImage(await compressImageFileToDataUrl(f));
+                                      } catch (err: any) {
+                                          alert(err?.message || "Image error");
+                                      }
+                                  }}
+                              />
+                              {payImage && (
+                                  <img src={payImage} alt="Proof" className="h-16 rounded border object-contain bg-background" />
+                              )}
+                          </div>
+                      )}
                   </div>
 
                   <Button onClick={handleAssign} disabled={assigning || !selectedItem} className="w-full">

@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Loader2, Trash } from "lucide-react";
+import { ToolProxyConfigCard, type ToolProxyConfigState } from "@/components/admin/tool-proxy-config";
 
 export default function EditToolPage() {
   const router = useRouter();
@@ -34,6 +35,18 @@ export default function EditToolPage() {
   const [loginMethod, setLoginMethod] = useState<string>("none");
   const [loginDataText, setLoginDataText] = useState<string>("");
   const [resetChatGptProjects, setResetChatGptProjects] = useState<boolean>(false);
+  const [proxyConfig, setProxyConfig] = useState<ToolProxyConfigState>({
+    extensionUserAgent: "",
+    useCustomProxy: false,
+    proxyEnabled: true,
+    proxyScheme: "http",
+    proxyHost: "",
+    proxyPort: 0,
+    proxyUsername: "",
+    proxyPassword: "",
+    proxyPool: [],
+    proxyCooldownHours: 6,
+  });
 
   useEffect(() => {
     if (!id) return;
@@ -50,6 +63,18 @@ export default function EditToolPage() {
         setSelectedCategory(toolData.category);
         setLoginMethod(toolData.loginMethod || "none");
         setLoginDataText(toolData.loginData ? JSON.stringify(toolData.loginData, null, 2) : "");
+        setProxyConfig({
+          extensionUserAgent: toolData.extensionUserAgent || "",
+          useCustomProxy: Boolean(toolData.useCustomProxy),
+          proxyEnabled: toolData.proxyEnabled !== false,
+          proxyScheme: toolData.proxyScheme === "https" ? "https" : "http",
+          proxyHost: toolData.proxyHost || "",
+          proxyPort: toolData.proxyPort || 0,
+          proxyUsername: toolData.proxyUsername || "",
+          proxyPassword: toolData.proxyPassword || "",
+          proxyPool: Array.isArray(toolData.proxyPool) ? toolData.proxyPool : [],
+          proxyCooldownHours: toolData.proxyCooldownHours || 6,
+        });
         // Set initial internal state
         if (toolData.linkedPage) setIsInternal(true);
         setLoading(false);
@@ -97,6 +122,16 @@ export default function EditToolPage() {
     if (resetChatGptProjects) {
       data.resetChatGptProjects = true;
     }
+    data.extensionUserAgent = proxyConfig.extensionUserAgent;
+    data.useCustomProxy = proxyConfig.useCustomProxy;
+    data.proxyEnabled = proxyConfig.proxyEnabled;
+    data.proxyScheme = proxyConfig.proxyScheme;
+    data.proxyHost = proxyConfig.proxyHost;
+    data.proxyPort = proxyConfig.proxyPort;
+    data.proxyUsername = proxyConfig.proxyUsername;
+    data.proxyPassword = proxyConfig.proxyPassword;
+    data.proxyPool = proxyConfig.proxyPool;
+    data.proxyCooldownHours = proxyConfig.proxyCooldownHours;
 
     try {
       const res = await fetch(`/api/tools/${id}`, {
@@ -302,6 +337,8 @@ export default function EditToolPage() {
             )}
           </div>
         )}
+
+        <ToolProxyConfigCard toolId={id} value={proxyConfig} onChange={setProxyConfig} />
 
         <div className="space-y-2 p-4 border rounded-md bg-muted/30">
           <h3 className="font-semibold text-lg mb-2">Auto-Update Connection</h3>

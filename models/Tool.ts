@@ -84,6 +84,70 @@ const ToolSchema = new mongoose.Schema({
     type: String,
     default: "",
   },
+  // Per-tool (per-account) User-Agent & dedicated Proxy / Auto-Failover Pool
+  extensionUserAgent: {
+    type: String,
+    default: "",
+  },
+  useCustomProxy: {
+    type: Boolean,
+    default: false,
+  },
+  proxyEnabled: {
+    type: Boolean,
+    default: true,
+  },
+  proxyScheme: {
+    type: String,
+    enum: ["http", "https"],
+    default: "http",
+  },
+  proxyHost: {
+    type: String,
+    default: "",
+  },
+  proxyPort: {
+    type: Number,
+    default: 0,
+  },
+  proxyUsername: {
+    type: String,
+    default: "",
+  },
+  proxyPassword: {
+    type: String,
+    default: "",
+  },
+  proxyPool: {
+    type: [
+      {
+        _id: false,
+        id: { type: String, required: true },
+        label: { type: String, default: "" },
+        scheme: { type: String, enum: ["http", "https"], default: "http" },
+        host: { type: String, required: true },
+        port: { type: Number, required: true },
+        username: { type: String, default: "" },
+        password: { type: String, default: "" },
+        enabled: { type: Boolean, default: true },
+        status: {
+          type: String,
+          enum: ["healthy", "exhausted", "error", "unknown"],
+          default: "unknown",
+        },
+        lastError: { type: String, default: "" },
+        lastIp: { type: String, default: "" },
+        lastLoc: { type: String, default: "" },
+        lastCheckedAt: { type: Date, default: null },
+        cooldownUntil: { type: Date, default: null },
+      },
+    ],
+    default: [],
+  },
+  proxyCooldownHours: {
+    type: Number,
+    default: 6,
+  },
 });
 
 // Fix for Next.js hot reload: ensure new fields are added to cached model
@@ -111,6 +175,20 @@ if (mongoose.models.Tool) {
     if (!schema.path('thirdPartyUpdateUrl')) {
         schema.add({
             thirdPartyUpdateUrl: { type: String, default: "" }
+        });
+    }
+    if (!schema.path('useCustomProxy')) {
+        schema.add({
+            extensionUserAgent: { type: String, default: "" },
+            useCustomProxy: { type: Boolean, default: false },
+            proxyEnabled: { type: Boolean, default: true },
+            proxyScheme: { type: String, enum: ["http", "https"], default: "http" },
+            proxyHost: { type: String, default: "" },
+            proxyPort: { type: Number, default: 0 },
+            proxyUsername: { type: String, default: "" },
+            proxyPassword: { type: String, default: "" },
+            proxyPool: { type: Array, default: [] },
+            proxyCooldownHours: { type: Number, default: 6 },
         });
     }
 }

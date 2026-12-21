@@ -1,9 +1,12 @@
+import mongoose from "mongoose";
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import User from "@/models/User";
 import UserDevice from "@/models/UserDevice";
 import SecurityLog from "@/models/SecurityLog";
 import Subscription from "@/models/Subscription";
+import Package from "@/models/Package";
+import Tool from "@/models/Tool";
 import {
   OFFICIAL_EXTENSION_ID,
   compareSemver,
@@ -12,12 +15,114 @@ import {
   resolveExtensionAccessMode,
   shouldEnforceOfficialForUser,
 } from "@/lib/extension-config";
+import {
+  extractProxySourceFromSetting,
+  extractProxySourceFromTool,
+  proxyIdentityKey,
+  verifyAndRotateProxyPool,
+} from "@/lib/proxy-pool";
 import Setting from "@/models/Setting";
+
+const SYNC_HEALTH_CHECK_INTERVAL_MS = 2 * 60 * 1000;
+const syncHealthCheckLocks = new Map<string, number>();
+
+async function maybeAutoHealProxyOnSync(settingDoc: any, toolDoc: any | null) {
+  const useToolProxy = Boolean(toolDoc?.useCustomProxy);
+  const lockKey = useToolProxy ? `tool:${String(toolDoc._id)}` : "global";
+  const nowMs = Date.now();
+  const lastLock = syncHealthCheckLocks.get(lockKey) || 0;
+  if (nowMs - lastLock < SYNC_HEALTH_CHECK_INTERVAL_MS) return;
+
+  const source = useToolProxy
+    ? extractProxySourceFromTool(toolDoc, Number(settingDoc?.chatgptProxyCooldownHours || 6))
+    : extractProxySourceFromSetting(settingDoc);
+
+  if (!source.enabled || !source.host || !source.port || source.pool.length <= 1) return;
+
+  const activeKey = proxyIdentityKey({
+    scheme: source.scheme,
+    host: source.host,
+    port: source.port,
+    username: source.username,
+  });
+  const activeEntry = source.pool.find((p) => proxyIdentityKey(p) === activeKey);
+  if (activeEntry?.lastCheckedAt) {
+    const checkedMs = new Date(activeEntry.lastCheckedAt).getTime();
+    if (Number.isFinite(checkedMs) && nowMs - checkedMs < SYNC_HEALTH_CHECK_INTERVAL_MS) {
+      syncHealthCheckLocks.set(lockKey, checkedMs);
+      return;
+    }
+  }
+
+  syncHealthCheckLocks.set(lockKey, nowMs);
+  try {
+    const rotation = await verifyAndRotateProxyPool({
+      source,
+      failedKey: activeKey,
+      clientError: "sync_health_check",
+      timeoutMs: 4500,
+    });
+    if (useToolProxy) {
+      toolDoc.proxyPool = rotation.pool;
+      if (rotation.promoted) {
+        toolDoc.proxyScheme = rotation.promoted.scheme;
+        toolDoc.proxyHost = rotation.promoted.host;
+        toolDoc.proxyPort = rotation.promoted.port;
+        toolDoc.proxyUsername = rotation.promoted.username;
+        toolDoc.proxyPassword = rotation.promoted.password;
+      }
+      await toolDoc.save();
+    } else if (settingDoc) {
+      settingDoc.chatgptProxyPool = rotation.pool;
+      if (rotation.promoted) {
+        settingDoc.chatgptProxyScheme = rotation.promoted.scheme;
+        settingDoc.chatgptProxyHost = rotation.promoted.host;
+        settingDoc.chatgptProxyPort = rotation.promoted.port;
+        settingDoc.chatgptProxyUsername = rotation.promoted.username;
+        settingDoc.chatgptProxyPassword = rotation.promoted.password;
+      }
+      settingDoc.updatedAt = new Date();
+      await settingDoc.save();
+    }
+  } catch (e) {
+    console.warn("[sync] Auto-heal proxy check failed:", e);
+  }
+}
+
+async function resolveAuthorizedToolDoc(userId: string, role: string, toolId?: unknown) {
+  if (!toolId || typeof toolId !== "string" || !mongoose.Types.ObjectId.isValid(toolId)) {
+    return null;
+  }
+  if (role === "admin") {
+    return Tool.findById(toolId);
+  }
+  void Package.modelName;
+  const subs = await Subscription.find({
+    user: userId,
+    status: "active",
+    endDate: { $gt: new Date() },
+  })
+    .populate({ path: "packageId", strictPopulate: false, select: "tools" })
+    .lean();
+
+  const allowed = subs.some((sub: any) => {
+    if (!sub.packageId) return false;
+    if (sub.itemType === "Tool") {
+      return String(sub.packageId._id || sub.packageId) === toolId;
+    }
+    if (sub.itemType === "Package" && Array.isArray(sub.packageId.tools)) {
+      return sub.packageId.tools.some((t: any) => String(t?._id || t) === toolId);
+    }
+    return false;
+  });
+
+  return allowed ? Tool.findById(toolId) : null;
+}
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { uid, deviceId, version, extensionId, installType, logs, action } = body;
+    const { uid, deviceId, version, extensionId, installType, logs, action, toolId } = body;
 
     if (!uid || !deviceId) {
       return NextResponse.json({ error: "Missing identifiers" }, { status: 400 });
@@ -153,11 +258,24 @@ export async function POST(req: Request) {
         })
       );
 
+    const includeProxy = hasActiveSub && device.status === "ACTIVE";
+    const authorizedToolDoc = includeProxy
+      ? await resolveAuthorizedToolDoc(String(user._id), user.role, toolId)
+      : null;
+
+    if (includeProxy) {
+      const fullSettingDoc = await Setting.findOne({});
+      if (fullSettingDoc) {
+        await maybeAutoHealProxyOnSync(fullSettingDoc, authorizedToolDoc);
+      }
+    }
+
     const extensionConfig = await getExtensionConfigForUser({
       userId: String(user._id),
       customId: user.customId ?? null,
-      includeProxy: hasActiveSub && device.status === "ACTIVE",
+      includeProxy,
       isAdmin: user.role === "admin",
+      toolId: authorizedToolDoc ? String(authorizedToolDoc._id) : null,
     });
 
     return NextResponse.json({ status: "ok", extensionConfig });

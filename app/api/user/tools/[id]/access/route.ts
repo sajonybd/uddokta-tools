@@ -78,6 +78,7 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     customId: dbUser?.customId ?? null,
     includeProxy: true,
     isAdmin: (dbUser?.role || user.role) === "admin",
+    toolId,
   });
 
   const requiresExtension =

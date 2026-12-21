@@ -23,6 +23,8 @@ import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { PriceDisplay } from "@/components/price-display";
 import { trackEvent } from "@/lib/tracking";
+import { compressImageFileToDataUrl } from "@/lib/image-upload";
+import { Textarea } from "@/components/ui/textarea";
 
 export default function CheckoutPage() {
   const { items, removeFromCart, cartTotal, discountAmount, finalTotal, clearCart, coupon, updateDuration } = useCart();
@@ -42,11 +44,26 @@ export default function CheckoutPage() {
 
   const [loading, setLoading] = useState(false);
   const [paymentProof, setPaymentProof] = useState("");
+  const [paymentAccounts, setPaymentAccounts] = useState<any[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState("");
+  const [senderNumber, setSenderNumber] = useState("");
+  const [proofSms, setProofSms] = useState("");
+  const [proofImage, setProofImage] = useState("");
   const [couponCode, setCouponCode] = useState("");
   const [applyingCoupon, setApplyingCoupon] = useState(false);
   const { applyCoupon, removeCoupon } = useCart();
-  // In a real app, this would be a file upload logic that returns a URL
-  // For MVP, letting user paste a URL or transaction ID
+
+  useEffect(() => {
+    fetch("/api/payment-accounts", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) {
+          setPaymentAccounts(data);
+          if (data.length > 0) setSelectedAccountId(data[0]._id);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleApplyCoupon = async () => {
        if (!couponCode) return;
@@ -77,10 +94,12 @@ export default function CheckoutPage() {
            return;
        }
        
-       if (finalTotal > 0 && !paymentProof) {
-           toast.error("Please provide payment proof (Transaction ID)");
+       if (finalTotal > 0 && !paymentProof.trim() && !proofSms.trim() && !proofImage) {
+           toast.error("Please provide Transaction ID, SMS text, or payment screenshot");
            return;
        }
+
+       const selectedAccount = paymentAccounts.find((a) => a._id === selectedAccountId);
 
        setLoading(true);
        try {
@@ -90,10 +109,17 @@ export default function CheckoutPage() {
                body: JSON.stringify({
                    items: items.map(item => ({ 
                        _id: item._id,
-                       name: item.name
+                       name: item.name,
+                       durationMonths: item.duration || 1,
                    })), // Minimal info needed
                    paymentMethod: finalTotal === 0 ? 'free' : 'offline',
-                   paymentProof,
+                   paymentProof: paymentProof.trim(),
+                   paymentAccountId: selectedAccountId || null,
+                   paymentProvider: selectedAccount?.provider || "",
+                   senderNumber: senderNumber.trim(),
+                   trxId: paymentProof.trim(),
+                   proofSms: proofSms.trim(),
+                   proofImage,
                    couponCode: coupon?.code // Send coupon code if exists
                })
            });
@@ -247,30 +273,118 @@ export default function CheckoutPage() {
                                     </div>
                                 ) : (
                                     <div className="space-y-6">
-                                        <div className="p-4 bg-muted rounded-lg border">
-                                            <h4 className="font-semibold flex items-center gap-2 mb-2">
-                                                <Banknote size={18} /> Manual Payment (Bkash / Nagad / Rocket)
+                                        <div className="p-4 bg-muted rounded-lg border space-y-3">
+                                            <h4 className="font-semibold flex items-center gap-2">
+                                                <Banknote size={18} /> Manual Payment (bKash / Nagad / Rocket / Bank)
                                             </h4>
-                                            <p className="text-sm text-muted-foreground mb-4">
-                                                Please send <strong><PriceDisplay amount={finalTotal} /></strong> (or equivalent BDT) to one of the following numbers:
+                                            <p className="text-sm text-muted-foreground">
+                                                Please send <strong><PriceDisplay amount={finalTotal} /></strong> (or equivalent BDT) and select the account you sent money to:
                                             </p>
-                                            <ul className="text-sm space-y-1 mb-4">
-                                                <li><strong>Bkash:</strong> 017xxxxxxxx (Personal)</li>
-                                                <li><strong>Nagad:</strong> 017xxxxxxxx (Personal)</li>
-                                                <li><strong>Rocket:</strong> 017xxxxxxxx (Personal)</li>
-                                            </ul>
+                                            {paymentAccounts.length > 0 ? (
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                    {paymentAccounts.map((acc) => {
+                                                        const active = selectedAccountId === acc._id;
+                                                        return (
+                                                            <button
+                                                                type="button"
+                                                                key={acc._id}
+                                                                onClick={() => setSelectedAccountId(acc._id)}
+                                                                className={`text-left rounded-lg border p-3 text-sm transition ${
+                                                                    active
+                                                                        ? "border-primary bg-primary/10 ring-1 ring-primary"
+                                                                        : "bg-background hover:bg-accent/50"
+                                                                }`}
+                                                            >
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <span className="font-semibold">{acc.name}</span>
+                                                                    <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-muted font-medium">
+                                                                        {acc.provider}
+                                                                    </span>
+                                                                </div>
+                                                                {acc.accountNumber && (
+                                                                    <div className="font-mono text-xs mt-1">{acc.accountNumber} ({acc.accountType})</div>
+                                                                )}
+                                                                {acc.instructions && (
+                                                                    <div className="text-[11px] text-muted-foreground mt-1">{acc.instructions}</div>
+                                                                )}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            ) : (
+                                                <ul className="text-sm space-y-1">
+                                                    <li><strong>Bkash / Nagad / Rocket:</strong> Contact support for active number</li>
+                                                </ul>
+                                            )}
                                             <p className="text-xs text-muted-foreground">Please use the current exchange rate shown above.</p>
                                         </div>
 
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            <div className="space-y-2">
+                                                <Label>Your Sender Number / Bank Account</Label>
+                                                <Input
+                                                    placeholder="e.g. 017XXXXXXXX"
+                                                    value={senderNumber}
+                                                    onChange={(e) => setSenderNumber(e.target.value)}
+                                                />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label>Transaction ID (TRX ID)</Label>
+                                                <Input
+                                                    placeholder="e.g. TRX12345678"
+                                                    value={paymentProof}
+                                                    onChange={(e) => setPaymentProof(e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+
                                         <div className="space-y-2">
-                                            <Label>Enter Transaction ID / Payment Proof</Label>
-                                            <Input 
-                                                placeholder="e.g. TRX12345678" 
-                                                value={paymentProof}
-                                                onChange={(e) => setPaymentProof(e.target.value)}
+                                            <Label>Payment SMS Text (Optional)</Label>
+                                            <Textarea
+                                                rows={2}
+                                                placeholder="Paste the confirmation SMS from bKash / Nagad / Rocket / Bank..."
+                                                value={proofSms}
+                                                onChange={(e) => setProofSms(e.target.value)}
                                             />
+                                        </div>
+
+                                        <div className="space-y-2">
+                                            <Label>Payment Screenshot (Optional)</Label>
+                                            <Input
+                                                type="file"
+                                                accept="image/*"
+                                                onChange={async (e) => {
+                                                    const file = e.target.files?.[0];
+                                                    if (!file) return;
+                                                    try {
+                                                        const dataUrl = await compressImageFileToDataUrl(file);
+                                                        setProofImage(dataUrl);
+                                                        toast.success("Screenshot attached");
+                                                    } catch (err: any) {
+                                                        toast.error(err?.message || "Failed to load screenshot");
+                                                    }
+                                                }}
+                                            />
+                                            {proofImage && (
+                                                <div className="flex items-start gap-3 pt-1">
+                                                    <img
+                                                        src={proofImage}
+                                                        alt="Payment screenshot preview"
+                                                        className="h-24 w-auto rounded border object-contain bg-background"
+                                                    />
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="text-destructive"
+                                                        onClick={() => setProofImage("")}
+                                                    >
+                                                        Remove
+                                                    </Button>
+                                                </div>
+                                            )}
                                             <p className="text-xs text-muted-foreground">
-                                                Admin will verify this transaction ID before approving your order.
+                                                Admin will verify which account received your payment before approving your order.
                                             </p>
                                         </div>
                                     </div>

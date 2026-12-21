@@ -8,7 +8,9 @@ import Subscription from "@/models/Subscription";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import Setting from "@/models/Setting";
+import PaymentAccount from "@/models/PaymentAccount";
 import { sendCapiEvent } from "@/lib/capi";
+import { sanitizeProofImage } from "@/lib/ledger-utils";
 
 export async function GET(req: Request) {
   await dbConnect();
@@ -71,7 +73,18 @@ export async function POST(req: Request) {
   };
 
   try {
-    const { items, paymentMethod, paymentProof, couponCode } = await req.json();
+    const {
+      items,
+      paymentMethod,
+      paymentProof,
+      couponCode,
+      paymentAccountId,
+      paymentProvider,
+      senderNumber,
+      trxId,
+      proofSms,
+      proofImage,
+    } = await req.json();
     // items should be [{ packageId, ... }]
 
     // 1. Calculate Totals Server-Side for Security
@@ -165,6 +178,34 @@ export async function POST(req: Request) {
         status = 'approved';
     }
 
+    let safeProofImage = "";
+    try {
+      safeProofImage = sanitizeProofImage(proofImage);
+    } catch (imgErr: any) {
+      return NextResponse.json({ error: imgErr.message }, { status: 400 });
+    }
+
+    let resolvedAccountId: string | null = null;
+    let resolvedProvider = typeof paymentProvider === "string" ? paymentProvider.trim() : "";
+    if (paymentAccountId && typeof paymentAccountId === "string") {
+      try {
+        const acc = (await PaymentAccount.findById(paymentAccountId).lean()) as any;
+        if (acc) {
+          resolvedAccountId = String(acc._id);
+          if (!resolvedProvider) resolvedProvider = acc.provider || "";
+        }
+      } catch {}
+    }
+
+    const cleanTrxId = typeof trxId === "string" ? trxId.trim() : "";
+    const cleanSender = typeof senderNumber === "string" ? senderNumber.trim() : "";
+    const cleanSms = typeof proofSms === "string" ? proofSms.trim() : "";
+    const combinedProof =
+      (typeof paymentProof === "string" && paymentProof.trim()) ||
+      cleanTrxId ||
+      cleanSms ||
+      "";
+
     // 4. Create Order
     const order = await Order.create({
         user: user.id,
@@ -173,7 +214,13 @@ export async function POST(req: Request) {
         discountAmount,
         finalAmount,
         paymentMethod: finalAmount === 0 ? 'free' : paymentMethod,
-        paymentProof,
+        paymentProof: combinedProof,
+        paymentAccountId: resolvedAccountId,
+        paymentProvider: resolvedProvider,
+        senderNumber: cleanSender,
+        trxId: cleanTrxId,
+        proofSms: cleanSms,
+        proofImage: safeProofImage,
         status,
         couponApplied: couponId
     });

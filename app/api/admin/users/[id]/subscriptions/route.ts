@@ -4,6 +4,9 @@ import User from "@/models/User";
 import Package from "@/models/Package";
 import Tool from "@/models/Tool";
 import Subscription from "@/models/Subscription";
+import PaymentAccount from "@/models/PaymentAccount";
+import LedgerTransaction from "@/models/LedgerTransaction";
+import { getBdtExchangeRate, normalizeAmounts, sanitizeProofImage } from "@/lib/ledger-utils";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 
@@ -17,7 +20,7 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
 
   const { id } = params;
   const body = await req.json();
-  const { packageId, durationDays, isTrial, itemType } = body;
+  const { packageId, durationDays, isTrial, itemType, recordPayment } = body;
 
   await dbConnect();
 
@@ -101,6 +104,7 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
             endDate.setMonth(startDate.getMonth() + 1);
         }
     }
+    let savedSubId: any = null;
     if (existingSub) {
         const currentEnd = new Date(existingSub.endDate);
         const extendFrom = currentEnd > startDate ? currentEnd : startDate;
@@ -108,8 +112,9 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
         newEnd.setDate(newEnd.getDate() + (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
         existingSub.endDate = newEnd;
         await existingSub.save();
+        savedSubId = existingSub._id;
     } else {
-        await Subscription.create({
+        const createdSub = await Subscription.create({
             user: id,
             packageId: targetItem._id,
             itemType: itemType || 'Package',
@@ -118,6 +123,67 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
             status: 'active',
             autoRenew: false
         });
+        savedSubId = createdSub._id;
+    }
+
+    // Optional: record manual payment directly in Debit/Credit ledger
+    if (recordPayment && Number(recordPayment.amount) > 0) {
+        try {
+            const rate = await getBdtExchangeRate();
+            const amounts = normalizeAmounts({
+                amount: recordPayment.amount,
+                currency: recordPayment.currency || "BDT",
+                exchangeRate: rate,
+            });
+            let proofImage = "";
+            try {
+                proofImage = sanitizeProofImage(recordPayment.proofImage);
+            } catch {}
+
+            let provider = "";
+            if (recordPayment.accountId) {
+                const acc = (await PaymentAccount.findById(recordPayment.accountId).lean()) as any;
+                if (acc) provider = acc.provider || "";
+            }
+            const adminUser = session.user as any;
+            const targetUser = (await User.findById(id).select("name email").lean()) as any;
+            const daysNum = Number(durationDays || 30);
+            const durLabel =
+              daysNum >= 36500
+                ? "Lifetime"
+                : daysNum === 365
+                ? "1 Year"
+                : daysNum % 30 === 0
+                ? `${daysNum / 30} Month${daysNum / 30 > 1 ? "s" : ""}`
+                : `${daysNum} Days`;
+            await LedgerTransaction.create({
+                type: "credit",
+                category: "manual_access",
+                accountId: recordPayment.accountId || null,
+                amountBDT: amounts.amountBDT,
+                amountUSD: amounts.amountUSD,
+                originalCurrency: amounts.originalCurrency,
+                exchangeRate: amounts.exchangeRate,
+                date: new Date(),
+                description: `Manual access: ${targetItem.name} (${durLabel})`,
+                userId: id,
+                subscriptionId: savedSubId,
+                toolId: itemType === "Tool" ? targetItem._id : null,
+                customerName: targetUser?.name || targetUser?.email || "",
+                toolName: targetItem.name || "",
+                durationDays: daysNum,
+                durationLabel: durLabel,
+                paymentProvider: provider,
+                senderNumber: String(recordPayment.senderNumber || "").trim(),
+                trxId: String(recordPayment.trxId || "").trim(),
+                smsText: String(recordPayment.smsText || "").trim(),
+                proofImage,
+                notes: String(recordPayment.notes || "").trim(),
+                createdBy: adminUser?.id || adminUser?._id || null,
+            });
+        } catch (ledgerErr) {
+            console.error("Failed to record manual access payment in ledger:", ledgerErr);
+        }
     }
 
     // Return user with populated subscription details from the new collection

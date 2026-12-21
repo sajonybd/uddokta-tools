@@ -1,28 +1,54 @@
 import { NextResponse } from "next/server";
+import mongoose from "mongoose";
 import dbConnect from "@/lib/mongodb";
 import User from "@/models/User";
 import UserDevice from "@/models/UserDevice";
 import DeviceSession from "@/models/DeviceSession";
 import Subscription from "@/models/Subscription";
+import Package from "@/models/Package";
 import Setting from "@/models/Setting";
+import Tool from "@/models/Tool";
 import {
   compareSemver,
   getExtensionConfigForUser,
   getMinExtensionVersion,
 } from "@/lib/extension-config";
 import {
-  getEffectiveProxyCandidates,
-  isProxyOnCooldown,
+  extractProxySourceFromSetting,
+  extractProxySourceFromTool,
+  getEffectiveProxyCandidatesFromSource,
   proxyIdentityKey,
-  sanitizeProxyPool,
-  testHttpConnectProxy,
-  type ProxyPoolEntry,
+  verifyAndRotateProxyPool,
 } from "@/lib/proxy-pool";
+
+async function userCanAccessTool(userId: string, role: string, toolId: string): Promise<boolean> {
+  if (role === "admin") return true;
+  if (!mongoose.Types.ObjectId.isValid(toolId)) return false;
+  void Package.modelName;
+  const subs = await Subscription.find({
+    user: userId,
+    status: "active",
+    endDate: { $gt: new Date() },
+  })
+    .populate({ path: "packageId", strictPopulate: false, select: "tools" })
+    .lean();
+
+  return subs.some((sub: any) => {
+    if (!sub.packageId) return false;
+    if (sub.itemType === "Tool") {
+      return String(sub.packageId._id || sub.packageId) === toolId;
+    }
+    if (sub.itemType === "Package" && Array.isArray(sub.packageId.tools)) {
+      return sub.packageId.tools.some((t: any) => String(t?._id || t) === toolId);
+    }
+    return false;
+  });
+}
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { uid, deviceId, version, failedProxy, clientError } = body || {};
+    const { uid, deviceId, version, failedProxy, clientError, toolId } = body || {};
 
     if (!uid || !deviceId || !failedProxy?.host || !failedProxy?.port) {
       return NextResponse.json({ error: "Missing required parameters" }, { status: 400 });
@@ -64,8 +90,18 @@ export async function POST(req: Request) {
     }
 
     const setting = await Setting.findOne({});
-    if (!setting || !setting.chatgptProxyEnabled) {
-      return NextResponse.json({ ok: false, error: "Proxy disabled" }, { status: 200 });
+    if (!setting) {
+      return NextResponse.json({ ok: false, error: "Settings not found" }, { status: 200 });
+    }
+
+    let authorizedToolId: string | null = null;
+    let toolDoc: any = null;
+    if (toolId && typeof toolId === "string" && mongoose.Types.ObjectId.isValid(toolId)) {
+      const allowed = await userCanAccessTool(String(user._id), user.role, toolId);
+      if (allowed) {
+        authorizedToolId = toolId;
+        toolDoc = await Tool.findById(toolId);
+      }
     }
 
     const failedKey = proxyIdentityKey({
@@ -75,120 +111,72 @@ export async function POST(req: Request) {
       username: failedProxy.username,
     });
 
-    // Build pool including primary so primary failures are also persisted
-    let pool = sanitizeProxyPool((setting as any).chatgptProxyPool);
-    const primaryHost = typeof setting.chatgptProxyHost === "string" ? setting.chatgptProxyHost.trim() : "";
-    const primaryPort = parseInt(String(setting.chatgptProxyPort || "0"), 10);
-    if (primaryHost && Number.isFinite(primaryPort) && primaryPort > 0) {
-      const primaryKey = proxyIdentityKey({
-        scheme: setting.chatgptProxyScheme,
-        host: primaryHost,
-        port: primaryPort,
-        username: setting.chatgptProxyUsername,
-      });
-      if (!pool.some((p) => proxyIdentityKey(p) === primaryKey)) {
-        pool = sanitizeProxyPool([
-          {
-            id: "primary",
-            label: "Primary",
-            scheme: setting.chatgptProxyScheme === "https" ? "https" : "http",
-            host: primaryHost,
-            port: primaryPort,
-            username: setting.chatgptProxyUsername || "",
-            password: setting.chatgptProxyPassword || "",
-            enabled: true,
-            status: "unknown",
-          },
-          ...pool,
-        ]);
-      }
-    }
-
-    const targetEntry = pool.find((p) => proxyIdentityKey(p) === failedKey);
+    const useToolProxy = Boolean(toolDoc?.useCustomProxy);
     let rotated = false;
+    let verifiedFailed = false;
+    let activeHost: string | null = null;
+    let sameHostPortRotated = false;
+    const now = new Date();
 
-    if (targetEntry) {
-      // Server-verify that the reported proxy truly failed before rotating globally
-      const verifyFailed = await testHttpConnectProxy({
-        scheme: targetEntry.scheme,
-        host: targetEntry.host,
-        port: targetEntry.port,
-        username: targetEntry.username,
-        password: targetEntry.password,
-      });
-
-      if (!verifyFailed.ok) {
-        const now = new Date();
-        const cooldownHours = Math.max(1, Number((setting as any).chatgptProxyCooldownHours || 6));
-        const cooldownMs = verifyFailed.isQuotaError ? cooldownHours * 60 * 60 * 1000 : 15 * 60 * 1000;
-
-        pool = pool.map((p) =>
-          proxyIdentityKey(p) === failedKey
-            ? {
-                ...p,
-                status: verifyFailed.isQuotaError ? "exhausted" : "error",
-                lastError: verifyFailed.error || String(clientError || "Failed"),
-                lastCheckedAt: now.toISOString(),
-                cooldownUntil: new Date(now.getTime() + cooldownMs).toISOString(),
-              }
-            : p
-        );
-
-        // Find first working fallback candidate and promote it
-        const remaining = pool.filter(
-          (p) => p.enabled && proxyIdentityKey(p) !== failedKey && !isProxyOnCooldown(p, now.getTime())
-        );
-
-        let promoted: ProxyPoolEntry | null = null;
-        for (const candidate of remaining) {
-          const testRes = await testHttpConnectProxy({
-            scheme: candidate.scheme,
-            host: candidate.host,
-            port: candidate.port,
-            username: candidate.username,
-            password: candidate.password,
-          });
-          if (testRes.ok) {
-            promoted = {
-              ...candidate,
-              status: "healthy",
-              lastError: "",
-              lastIp: testRes.ip || "",
-              lastLoc: testRes.loc || "",
-              lastCheckedAt: now.toISOString(),
-              cooldownUntil: null,
-            };
-            pool = pool.map((p) => (proxyIdentityKey(p) === proxyIdentityKey(candidate) ? promoted! : p));
-            break;
-          } else {
-            pool = pool.map((p) =>
-              proxyIdentityKey(p) === proxyIdentityKey(candidate)
-                ? {
-                    ...p,
-                    status: testRes.isQuotaError ? "exhausted" : "error",
-                    lastError: testRes.error || "Failed",
-                    lastCheckedAt: now.toISOString(),
-                    cooldownUntil: new Date(
-                      now.getTime() + (testRes.isQuotaError ? cooldownHours * 60 : 15) * 60 * 1000
-                    ).toISOString(),
-                  }
-                : p
-            );
-          }
-        }
-
-        (setting as any).chatgptProxyPool = pool;
-        if (promoted) {
-          setting.chatgptProxyScheme = promoted.scheme;
-          setting.chatgptProxyHost = promoted.host;
-          setting.chatgptProxyPort = promoted.port;
-          setting.chatgptProxyUsername = promoted.username;
-          setting.chatgptProxyPassword = promoted.password;
-          rotated = true;
-        }
-        setting.updatedAt = now;
-        await setting.save();
+    if (useToolProxy) {
+      const source = extractProxySourceFromTool(toolDoc, Number((setting as any).chatgptProxyCooldownHours || 6));
+      if (!source.enabled) {
+        return NextResponse.json({ ok: false, error: "Tool proxy disabled" }, { status: 200 });
       }
+      const prevHostPort = `${source.host.toLowerCase()}:${source.port}`;
+      const rotation = await verifyAndRotateProxyPool({
+        source,
+        failedKey,
+        clientError,
+        timeoutMs: 5000,
+      });
+      verifiedFailed = rotation.verifiedFailed;
+      rotated = rotation.rotated;
+
+      toolDoc.proxyPool = rotation.pool;
+      if (rotation.promoted) {
+        toolDoc.proxyScheme = rotation.promoted.scheme;
+        toolDoc.proxyHost = rotation.promoted.host;
+        toolDoc.proxyPort = rotation.promoted.port;
+        toolDoc.proxyUsername = rotation.promoted.username;
+        toolDoc.proxyPassword = rotation.promoted.password;
+        sameHostPortRotated =
+          `${rotation.promoted.host.toLowerCase()}:${rotation.promoted.port}` === prevHostPort;
+      }
+      await toolDoc.save();
+
+      const updatedSource = extractProxySourceFromTool(toolDoc, Number((setting as any).chatgptProxyCooldownHours || 6));
+      activeHost = getEffectiveProxyCandidatesFromSource(updatedSource)[0]?.host || null;
+    } else {
+      if (!setting.chatgptProxyEnabled) {
+        return NextResponse.json({ ok: false, error: "Proxy disabled" }, { status: 200 });
+      }
+      const source = extractProxySourceFromSetting(setting);
+      const prevHostPort = `${source.host.toLowerCase()}:${source.port}`;
+      const rotation = await verifyAndRotateProxyPool({
+        source,
+        failedKey,
+        clientError,
+        timeoutMs: 5000,
+      });
+      verifiedFailed = rotation.verifiedFailed;
+      rotated = rotation.rotated;
+
+      (setting as any).chatgptProxyPool = rotation.pool;
+      if (rotation.promoted) {
+        setting.chatgptProxyScheme = rotation.promoted.scheme;
+        setting.chatgptProxyHost = rotation.promoted.host;
+        setting.chatgptProxyPort = rotation.promoted.port;
+        setting.chatgptProxyUsername = rotation.promoted.username;
+        setting.chatgptProxyPassword = rotation.promoted.password;
+        sameHostPortRotated =
+          `${rotation.promoted.host.toLowerCase()}:${rotation.promoted.port}` === prevHostPort;
+      }
+      setting.updatedAt = now;
+      await setting.save();
+
+      const updatedSource = extractProxySourceFromSetting(setting);
+      activeHost = getEffectiveProxyCandidatesFromSource(updatedSource)[0]?.host || null;
     }
 
     const extensionConfig = await getExtensionConfigForUser({
@@ -196,13 +184,15 @@ export async function POST(req: Request) {
       customId: user.customId ?? null,
       includeProxy: true,
       isAdmin: user.role === "admin",
+      toolId: authorizedToolId,
     });
 
-    const activeCandidates = getEffectiveProxyCandidates(setting);
     return NextResponse.json({
       ok: true,
+      verifiedFailed,
       rotated,
-      activeHost: activeCandidates[0]?.host || null,
+      sameHostPortRotated,
+      activeHost,
       extensionConfig,
     });
   } catch (error: any) {

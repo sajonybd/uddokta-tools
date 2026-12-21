@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 export default function AdminOrderDetailsPage() {
   const { id } = useParams();
@@ -17,6 +18,8 @@ export default function AdminOrderDetailsPage() {
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [adminNote, setAdminNote] = useState("");
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>("");
 
   useEffect(() => {
     fetchOrder();
@@ -38,12 +41,22 @@ export default function AdminOrderDetailsPage() {
     // but honestly filtering from the main list is weird.
     // Let's implement helper to fetch single.
     try {
-        const res = await fetch("/api/admin/orders");
-        const data = await res.json();
+        const [ordersRes, accountsRes] = await Promise.all([
+          fetch("/api/admin/orders"),
+          fetch("/api/admin/accounts"),
+        ]);
+        const data = await ordersRes.json();
+        const accData = accountsRes.ok ? await accountsRes.json() : [];
+        if (Array.isArray(accData)) setAccounts(accData);
         const found = data.find((o: any) => o._id === id);
         if (found) {
             setOrder(found);
             setAdminNote(found.adminNote || "");
+            setSelectedAccountId(
+              typeof found.paymentAccountId === "object"
+                ? found.paymentAccountId?._id || ""
+                : found.paymentAccountId || ""
+            );
         } else {
             toast.error("Order not found");
         }
@@ -63,7 +76,8 @@ export default function AdminOrderDetailsPage() {
               body: JSON.stringify({
                   orderId: id,
                   status: newStatus,
-                  adminNote
+                  adminNote,
+                  paymentAccountId: selectedAccountId || null,
               })
           });
           const data = await res.json();
@@ -108,16 +122,68 @@ export default function AdminOrderDetailsPage() {
             <Card>
                  <CardHeader><CardTitle>Payment Info</CardTitle></CardHeader>
                  <CardContent className="space-y-2">
-                    <p><strong>Method:</strong> <span className="capitalize">{order.paymentMethod}</span></p>
-                    <p><strong>Total:</strong> ${order.finalAmount}</p>
-                    {order.paymentProof && (
-                        <div>
-                            <strong>Payment Proof / TRX ID:</strong>
-                            <div className="mt-1 p-2 bg-muted rounded border text-sm font-mono break-all">
-                                {order.paymentProof}
-                            </div>
-                        </div>
-                    )}
+                     <p><strong>Method:</strong> <span className="capitalize">{order.paymentMethod}</span></p>
+                     <p><strong>Total:</strong> ${order.finalAmount}</p>
+                     {order.paymentAccountId && typeof order.paymentAccountId === "object" && (
+                         <p>
+                             <strong>Received Account:</strong>{" "}
+                             <span className="uppercase text-xs px-1.5 py-0.5 rounded bg-muted mr-1">
+                                 {order.paymentAccountId.provider}
+                             </span>
+                             {order.paymentAccountId.name} ({order.paymentAccountId.accountNumber})
+                         </p>
+                     )}
+                     {order.senderNumber && (
+                         <p><strong>Sender Number:</strong> <span className="font-mono">{order.senderNumber}</span></p>
+                     )}
+                     {(order.trxId || order.paymentProof) && (
+                         <div>
+                             <strong>TRX ID / Proof:</strong>
+                             <div className="mt-1 p-2 bg-muted rounded border text-sm font-mono break-all">
+                                 {order.trxId || order.paymentProof}
+                             </div>
+                         </div>
+                     )}
+                     {order.proofSms && (
+                         <div>
+                             <strong>SMS Text:</strong>
+                             <div className="mt-1 p-2 bg-muted rounded border text-xs whitespace-pre-wrap">
+                                 {order.proofSms}
+                             </div>
+                         </div>
+                     )}
+                     {order.proofImage && (
+                         <div>
+                             <strong>Payment Screenshot:</strong>
+                             <a href={order.proofImage} target="_blank" rel="noreferrer" className="block mt-1">
+                                 <img
+                                     src={order.proofImage}
+                                     alt="Payment proof screenshot"
+                                     className="max-h-64 rounded border object-contain bg-background"
+                                 />
+                             </a>
+                         </div>
+                     )}
+                     {accounts.length > 0 && (
+                         <div className="pt-2 border-t space-y-1">
+                             <label className="text-xs font-medium text-muted-foreground block">
+                                 Ledger Receiving Account (saved automatically on Approve)
+                             </label>
+                             <Select value={selectedAccountId || "none"} onValueChange={(v) => setSelectedAccountId(v === "none" ? "" : v)}>
+                                 <SelectTrigger className="h-9">
+                                     <SelectValue placeholder="Select receiving account" />
+                                 </SelectTrigger>
+                                 <SelectContent>
+                                     <SelectItem value="none">Unassigned</SelectItem>
+                                     {accounts.map((acc) => (
+                                         <SelectItem key={acc._id} value={acc._id}>
+                                             [{acc.provider.toUpperCase()}] {acc.name} {acc.accountNumber ? `(${acc.accountNumber})` : ""}
+                                         </SelectItem>
+                                     ))}
+                                 </SelectContent>
+                             </Select>
+                         </div>
+                     )}
                  </CardContent>
             </Card>
 

@@ -15,7 +15,8 @@ import {
   ShoppingCart,
   Ticket,
   Banknote,
-  ListOrdered
+  ListOrdered,
+  Wallet
 } from "lucide-react";
 import { useSession } from "next-auth/react";
 
@@ -62,6 +63,11 @@ export function DashboardSidebar() {
        title: "Orders",
        href: "/admin/orders",
        icon: ShoppingCart,
+    },
+    {
+       title: "Accounts & Ledger",
+       href: "/admin/accounts",
+       icon: Wallet,
     },
     {
        title: "Coupons",
