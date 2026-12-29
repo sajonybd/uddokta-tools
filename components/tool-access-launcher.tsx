@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { ShieldCheck, ShieldAlert, Loader2, RefreshCw } from "lucide-react";
 
 interface ToolAccessLauncherProps {
   toolId: string;
@@ -89,8 +90,30 @@ declare global {
 
 import { useSession } from "next-auth/react";
 
+type ProxySwitchState =
+  | { status: "idle" }
+  | { status: "switching" }
+  | {
+      status: "ready";
+      proxyEnabled: boolean;
+      proxyScope?: string;
+      ip?: string;
+      loc?: string;
+      host?: string;
+      port?: number;
+      sameHostPortWarning?: boolean;
+    }
+  | {
+      status: "error";
+      error: string;
+      restartRequired?: boolean;
+      sameHostPortWarning?: boolean;
+    };
+
 export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccessLauncherProps) {
   const [loading, setLoading] = useState(false);
+  const [proxyState, setProxyState] = useState<ProxySwitchState>({ status: "idle" });
+  const preSwitchStartedRef = useRef<string | null>(null);
   const { data: session } = useSession();
 
   // Send the userId to the extension so it can bind the device ledger and security logs
@@ -494,8 +517,260 @@ export function ToolAccessLauncher({ toolId, toolName, loginMethod }: ToolAccess
     }
   }
 
+  const sendSwitchProxyToExtension = useCallback(
+    (
+      extStatus: ExtCheckResult,
+      payload: { toolId: string; targetUrl?: string; extensionConfig: any; forceReset?: boolean }
+    ): Promise<any> => {
+      if (extStatus.viaExternal && window.chrome?.runtime?.sendMessage) {
+        return new Promise((resolve) => {
+          const timeout = window.setTimeout(() => {
+            resolve({ ok: false, error: "Proxy switch timed out waiting for extension." });
+          }, EXTENSION_RESULT_TIMEOUT_MS);
+
+          try {
+            window.chrome!.runtime.sendMessage(
+              OFFICIAL_EXTENSION_ID,
+              { type: "SWITCH_TOOL_PROXY", payload },
+              (resp: any) => {
+                window.clearTimeout(timeout);
+                if (window.chrome?.runtime?.lastError) {
+                  resolve({ ok: false, error: window.chrome.runtime.lastError.message || "Extension error" });
+                  return;
+                }
+                resolve(resp || { ok: false, error: "Empty proxy switch response" });
+              }
+            );
+          } catch (e: any) {
+            window.clearTimeout(timeout);
+            resolve({ ok: false, error: e?.message || "Failed to contact extension" });
+          }
+        });
+      }
+
+      return new Promise((resolve) => {
+        const requestId =
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random()}`;
+
+        const timeout = window.setTimeout(() => {
+          window.removeEventListener("message", handler as EventListener);
+          resolve({ ok: false, error: "Proxy switch timed out waiting for extension." });
+        }, EXTENSION_RESULT_TIMEOUT_MS);
+
+        const handler = (event: MessageEvent) => {
+          if (event.source !== window) return;
+          const data = event.data;
+          if (!data || data.type !== "UDDOKTABD_SWITCH_PROXY_RESULT" || data.requestId !== requestId) {
+            return;
+          }
+          window.clearTimeout(timeout);
+          window.removeEventListener("message", handler as EventListener);
+          resolve(data);
+        };
+
+        window.addEventListener("message", handler as EventListener);
+        window.postMessage(
+          {
+            type: "UDDOKTABD_SWITCH_PROXY_REQUEST",
+            requestId,
+            payload,
+          },
+          "*"
+        );
+      });
+    },
+    []
+  );
+
+  const preSwitchProxy = useCallback(
+    async (forceReset = false) => {
+      const expectsExtension = Boolean(
+        loginMethod && loginMethod !== "none" && loginMethod !== "cloud"
+      );
+      if (!expectsExtension) return;
+
+      setProxyState({ status: "switching" });
+      try {
+        let requireOfficial = false;
+        let policyMinVersion = DEFAULT_MIN_EXTENSION_VERSION;
+        const isAdminUser = (session?.user as any)?.role === "admin";
+        try {
+          const settingsRes = await fetch("/api/settings", { cache: "no-store" });
+          if (settingsRes.ok) {
+            const settingsJson = await settingsRes.json();
+            const mode = settingsJson?.extensionAccessMode;
+            if (mode === "official_only") {
+              requireOfficial = true;
+            } else if (mode === "official_for_users") {
+              requireOfficial = !isAdminUser;
+            } else {
+              requireOfficial = Boolean(settingsJson?.requireOfficialExtension);
+            }
+            if (
+              typeof settingsJson?.minExtensionVersion === "string" &&
+              settingsJson.minExtensionVersion.trim()
+            ) {
+              policyMinVersion = settingsJson.minExtensionVersion.trim();
+            }
+          }
+        } catch {}
+
+        const extStatus = await checkExtensionInstalled(requireOfficial);
+        if (!extStatus.installed || extStatus.unofficialDetected) {
+          setProxyState({ status: "idle" });
+          return;
+        }
+        if (!extStatus.version || compareSemver(extStatus.version, policyMinVersion) < 0) {
+          setProxyState({ status: "idle" });
+          return;
+        }
+        // Only send pre-switch message to extension versions that implement SWITCH_TOOL_PROXY
+        if (compareSemver(extStatus.version, "2.1.8") < 0) {
+          setProxyState({ status: "idle" });
+          return;
+        }
+
+        const params = new URLSearchParams();
+        params.set("proxyOnly", "1");
+        if (extStatus.version) params.set("extVersion", extStatus.version);
+        if (extStatus.id) params.set("extId", extStatus.id);
+        if (extStatus.installType) params.set("installType", extStatus.installType);
+
+        const res = await fetch(`/api/user/tools/${toolId}/access?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => null);
+          setProxyState({
+            status: "error",
+            error: errJson?.error || "Could not load tool proxy settings.",
+          });
+          return;
+        }
+
+        const data = await res.json();
+        if (!data?.extensionConfig) {
+          setProxyState({ status: "idle" });
+          return;
+        }
+
+        const switchRes = await sendSwitchProxyToExtension(extStatus, {
+          toolId,
+          targetUrl: data.targetUrl,
+          extensionConfig: data.extensionConfig,
+          forceReset,
+        });
+
+        if (switchRes?.ok) {
+          setProxyState({
+            status: "ready",
+            proxyEnabled: Boolean(switchRes.proxyEnabled),
+            proxyScope: switchRes.proxyScope,
+            ip: switchRes.ip,
+            loc: switchRes.loc,
+            host: switchRes.host,
+            port: switchRes.port,
+            sameHostPortWarning: Boolean(switchRes.sameHostPortWarning),
+          });
+        } else {
+          setProxyState({
+            status: "error",
+            error: switchRes?.error || "Proxy verification failed.",
+            restartRequired: Boolean(switchRes?.restartRequired),
+            sameHostPortWarning: Boolean(switchRes?.sameHostPortWarning),
+          });
+        }
+      } catch (e: any) {
+        setProxyState({
+          status: "error",
+          error: e?.message || "Failed to switch proxy.",
+        });
+      }
+    },
+    [loginMethod, sendSwitchProxyToExtension, session?.user, toolId]
+  );
+
+  // Immediately pre-switch & verify proxy when user opens the tool access page
+  useEffect(() => {
+    const expectsExtension = Boolean(
+      loginMethod && loginMethod !== "none" && loginMethod !== "cloud"
+    );
+    if (!expectsExtension || !session?.user?.id) return;
+    const key = `${session.user.id}:${toolId}`;
+    if (preSwitchStartedRef.current === key) return;
+    preSwitchStartedRef.current = key;
+    void preSwitchProxy(false);
+  }, [loginMethod, preSwitchProxy, session?.user?.id, toolId]);
+
+  const isChatGptTool = toolName.toLowerCase().includes("chatgpt");
+
   return (
     <div className="space-y-3">
+      {proxyState.status !== "idle" && (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+            proxyState.status === "ready" && proxyState.proxyEnabled
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              : proxyState.status === "error"
+                ? "border-destructive/40 bg-destructive/10 text-destructive"
+                : "border-border bg-muted/50 text-muted-foreground"
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {proxyState.status === "switching" && (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span>Switching &amp; verifying proxy for {toolName}...</span>
+              </>
+            )}
+            {proxyState.status === "ready" && proxyState.proxyEnabled && (
+              <>
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  Proxy Ready
+                  {proxyState.ip ? `: ${proxyState.ip}` : ""}
+                  {proxyState.loc ? ` (${proxyState.loc})` : ""}
+                  {proxyState.proxyScope === "tool" ? " • Dedicated" : " • Global"}
+                </span>
+              </>
+            )}
+            {proxyState.status === "ready" && !proxyState.proxyEnabled && (
+              <span>
+                {isChatGptTool
+                  ? "Proxy Off (Direct Connection)"
+                  : "Extension Ready (No Proxy Required)"}
+              </span>
+            )}
+            {proxyState.status === "error" && (
+              <>
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate" title={proxyState.error}>
+                  {proxyState.error}
+                </span>
+              </>
+            )}
+          </div>
+          {proxyState.status === "error" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px] shrink-0"
+              onClick={() => void preSwitchProxy(true)}
+            >
+              <RefreshCw className="mr-1 h-3 w-3" />
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
+      {proxyState.status === "ready" && proxyState.sameHostPortWarning && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+          Switched proxy account on the same host:port. If Chrome keeps using the previous session credentials, restart Chrome once or assign a different host:port per account.
+        </div>
+      )}
       <Button
         className="w-full h-12 text-lg text-white font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 shadow-md hover:shadow-lg transition-all duration-200 ease-in-out transform hover:-translate-y-0.5 rounded-xl flex items-center justify-center gap-2"
         disabled={loading}

@@ -153,6 +153,7 @@ export async function getExtensionConfigForUser({
   const proxyCandidates = getEffectiveProxyCandidatesFromSource(effectiveSource);
   const activeProxy = proxyCandidates[0] || null;
   const proxyEnabled = Boolean(effectiveSource.enabled && activeProxy);
+  const proxyMisconfigured = Boolean(usingToolProxy && effectiveSource.enabled && !activeProxy);
 
   const extensionAccessMode = resolveExtensionAccessMode(s);
   const enforceOfficial = shouldEnforceOfficialForUser(extensionAccessMode, Boolean(isAdmin));
@@ -179,6 +180,7 @@ export async function getExtensionConfigForUser({
     proxy: includeProxy
       ? {
           enabled: proxyEnabled,
+          misconfigured: proxyMisconfigured,
           scope: usingToolProxy ? "tool" : "global",
           toolId: t ? String(t._id) : null,
           scheme: activeProxy?.scheme === "https" ? "https" : "http",

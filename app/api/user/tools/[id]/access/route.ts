@@ -81,11 +81,13 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     toolId,
   });
 
+  const reqUrl = new URL(req.url);
+  const proxyOnly = reqUrl.searchParams.get("proxyOnly") === "1";
+
   const requiresExtension =
     tool.loginMethod === "cookies" || tool.loginMethod === "localstorage" || tool.loginMethod === "indexeddb";
 
   if (requiresExtension) {
-    const reqUrl = new URL(req.url);
     const extVersion = reqUrl.searchParams.get("extVersion") || req.headers.get("x-extension-version") || "";
     if (!extVersion || compareSemver(extVersion, extensionConfig.minExtensionVersion) < 0) {
       return NextResponse.json(
@@ -113,6 +115,25 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
         );
       }
     }
+  }
+
+  // Proxy-only pre-switch mode: returns extensionConfig WITHOUT loginData (cookies)
+  if (proxyOnly) {
+    return NextResponse.json(
+      {
+        toolId: tool._id,
+        toolName: tool.name,
+        targetUrl: tool.url,
+        loginMethod: tool.loginMethod || "none",
+        minExtensionVersion: extensionConfig.minExtensionVersion,
+        extensionConfig,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      }
+    );
   }
 
   let loginData = tool.loginData ?? null;

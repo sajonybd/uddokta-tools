@@ -57,15 +57,12 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
   if (typeof otherData.extensionUserAgent === "string") {
     otherData.extensionUserAgent = otherData.extensionUserAgent.trim();
   }
-  console.log("PATCH Tool:", params.id, "Body:", body);
-
   try {
     // 1. Update the Tool Document
     const tool = await Tool.findByIdAndUpdate(params.id, 
         { ...otherData, price, interval }, 
         { new: true }
     );
-    console.log("Updated Tool:", tool);
     
     if (!tool) return NextResponse.json({ error: "Tool not found" }, { status: 404 });
 

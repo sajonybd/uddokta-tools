@@ -62,6 +62,39 @@
       return;
     }
 
+    if (event.data.type === "UDDOKTABD_SWITCH_PROXY_REQUEST") {
+      const requestId = event.data.requestId;
+      const payload = event.data.payload;
+
+      try {
+        const response = await chrome.runtime.sendMessage({
+          type: "SWITCH_TOOL_PROXY",
+          requestId,
+          payload,
+        });
+
+        window.postMessage(
+          {
+            type: "UDDOKTABD_SWITCH_PROXY_RESULT",
+            requestId,
+            ...(response || { ok: false, error: "Empty proxy switch response" }),
+          },
+          currentOrigin
+        );
+      } catch (error) {
+        window.postMessage(
+          {
+            type: "UDDOKTABD_SWITCH_PROXY_RESULT",
+            requestId,
+            ok: false,
+            error: error?.message || "Failed to switch proxy via extension",
+          },
+          currentOrigin
+        );
+      }
+      return;
+    }
+
     if (event.data.type !== "UDDOKTABD_ACCESS_REQUEST") return;
 
     const requestId = event.data.requestId;

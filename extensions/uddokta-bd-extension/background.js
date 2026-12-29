@@ -335,12 +335,46 @@ async function handleApplyToolAccess(payload) {
     throw new Error("Invalid target URL");
   }
 
-  if (payload.extensionConfig) {
-    const incomingCfg =
-      payload.toolId && !payload.extensionConfig.activeToolId
-        ? { ...payload.extensionConfig, activeToolId: String(payload.toolId) }
-        : payload.extensionConfig;
-    await applyAndSaveExtensionConfig(incomingCfg);
+  const incomingCfg = payload.extensionConfig
+    ? payload.toolId && !payload.extensionConfig.activeToolId
+      ? { ...payload.extensionConfig, activeToolId: String(payload.toolId) }
+      : payload.extensionConfig
+    : null;
+
+  // Cancel any in-flight sync_heartbeat response from overwriting this explicit tool switch.
+  syncGeneration += 1;
+
+  // Determine active config and proxy BEFORE clearing/writing cookies or opening any tab.
+  const isChatGptLaunch = urlMatchesDomain(targetUrl, ["chatgpt.com", "openai.com"]);
+  let activeConfig = incomingCfg
+    ? await applyAndSaveExtensionConfig(incomingCfg, { skipProxyApply: true, allowClearActiveTool: Boolean(incomingCfg.activeToolId) })
+    : await getStoredExtensionConfig();
+
+  if (payload.toolId && activeConfig?.activeToolId !== String(payload.toolId)) {
+    activeConfig = { ...activeConfig, activeToolId: String(payload.toolId) };
+    await chrome.storage.local.set({ uddoktabd_extension_config: activeConfig });
+  }
+
+  // HARD GATE: ensure proxy is atomically applied, controlled by this extension,
+  // and verified working BEFORE cookies are set or the target tab is opened.
+  if (activeConfig?.proxy) {
+    const proxyReady = await ensureProxyReadyForConfig(activeConfig, {
+      requireVerify: isChatGptLaunch,
+      reuseVerifiedWithinMs: 60000,
+    });
+    if (!proxyReady.ok) {
+      return {
+        ok: false,
+        error: proxyReady.error || "Proxy verification failed. Blocked launch before setting cookies to prevent IP leak.",
+        proxyRestartRequired: Boolean(proxyReady.restartRequired),
+      };
+    }
+    if (proxyReady.appliedConfig) {
+      activeConfig = proxyReady.appliedConfig;
+    }
+  }
+
+  if (incomingCfg) {
     await chrome.storage.local.set({
       uddoktabd_last_sync: Date.now(),
       uddoktabd_sync_status: "synced",
@@ -349,8 +383,6 @@ async function handleApplyToolAccess(payload) {
   }
 
   // If launching ChatGPT and user already has an assigned project, open it directly
-  const isChatGptLaunch = urlMatchesDomain(targetUrl, ["chatgpt.com"]);
-  const activeConfig = payload.extensionConfig || (await getStoredExtensionConfig());
   if (
     isChatGptLaunch &&
     activeConfig?.projectIsolationEnabled !== false &&
@@ -400,18 +432,30 @@ async function handleApplyToolAccess(payload) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || message.type !== "APPLY_TOOL_ACCESS") return false;
-
-  (async () => {
-    try {
-      const result = await handleApplyToolAccess(message.payload);
-      sendResponse(result);
-    } catch (error) {
-      sendResponse({ ok: false, error: error?.message || "Failed to apply tool access data" });
-    }
-  })();
-
-  return true;
+  if (!message) return false;
+  if (message.type === "APPLY_TOOL_ACCESS") {
+    (async () => {
+      try {
+        const result = await handleApplyToolAccess(message.payload);
+        sendResponse(result);
+      } catch (error) {
+        sendResponse({ ok: false, error: error?.message || "Failed to apply tool access data" });
+      }
+    })();
+    return true;
+  }
+  if (message.type === "SWITCH_TOOL_PROXY") {
+    (async () => {
+      try {
+        const result = await handleSwitchToolProxy(message.payload);
+        sendResponse(result);
+      } catch (error) {
+        sendResponse({ ok: false, error: error?.message || "Failed to switch tool proxy" });
+      }
+    })();
+    return true;
+  }
+  return false;
 });
 
 // Intercept direct navigation to ChatGPT/Grok/Canva logout url and guard protected domains against hostile extensions
@@ -500,8 +544,13 @@ const SOFT_PROXY_ERRORS = new Set([
 let proxyFailoverPromise = null;
 let lastProxyFailoverAt = 0;
 let pendingMainFrameReloadTabId = null;
-let pacRevision = 0;
-let lastAppliedProxyKey = null;
+let syncGeneration = 0;
+let proxyMutationChain = Promise.resolve();
+
+const STORAGE_LAST_APPLIED_PROXY_KEY = "uddoktabd_last_applied_proxy_key";
+const STORAGE_PAC_REVISION_KEY = "uddoktabd_pac_revision";
+const STORAGE_LAST_VERIFIED_PROXY_KEY = "uddoktabd_last_verified_proxy";
+const STORAGE_PROXY_SWITCHED_AT_KEY = "uddoktabd_proxy_switched_at";
 
 function getProxyKey(p) {
   const scheme = p?.scheme === "https" ? "https" : "http";
@@ -509,6 +558,21 @@ function getProxyKey(p) {
   const port = parseInt(String(p?.port || "0"), 10) || 0;
   const username = String(p?.username || "");
   return `${scheme}://${host}:${port}|${username}`;
+}
+
+function parseProxyKeyParts(key) {
+  if (!key || typeof key !== "string") return { hostPort: "", username: "" };
+  const pipeIdx = key.indexOf("|");
+  const endpoint = pipeIdx >= 0 ? key.slice(0, pipeIdx) : key;
+  const username = pipeIdx >= 0 ? key.slice(pipeIdx + 1) : "";
+  const hostPort = endpoint.replace(/^https?:\/\//i, "").toLowerCase();
+  return { hostPort, username };
+}
+
+function runProxyMutation(fn) {
+  const next = proxyMutationChain.then(fn, fn);
+  proxyMutationChain = next.catch(() => {});
+  return next;
 }
 
 function deriveClientHintsFromUA(ua) {
@@ -602,34 +666,66 @@ async function clearProxySettings() {
 }
 
 async function applyProxySettings(proxyConfig, options = {}) {
-  if (!chrome.proxy?.settings?.set) return;
+  if (!chrome.proxy?.settings?.set) {
+    return { ok: false, error: "Browser proxy API is unavailable.", proxyChanged: false, sameHostPortWarning: false };
+  }
 
   const host = String(proxyConfig?.host || "").trim().replace(/[^a-zA-Z0-9.\-:[\]]/g, "");
   const port = parseInt(String(proxyConfig?.port || "0"), 10);
   const enabled = Boolean(proxyConfig?.enabled && host && Number.isFinite(port) && port > 0 && port <= 65535);
 
   if (!enabled) {
-    lastAppliedProxyKey = null;
     await clearProxySettings();
-    return;
+    await chrome.storage.local.set({
+      [STORAGE_LAST_APPLIED_PROXY_KEY]: null,
+      [STORAGE_LAST_VERIFIED_PROXY_KEY]: null,
+      [STORAGE_PROXY_SWITCHED_AT_KEY]: Date.now(),
+    });
+    return { ok: true, enabled: false, proxyChanged: false, sameHostPortWarning: false };
   }
 
+  // Check if another extension hijacked proxy control before attempting set()
+  if (chrome.proxy?.settings?.get) {
+    const beforeState = await chrome.proxy.settings.get({});
+    if (beforeState?.levelOfControl === "controlled_by_other_extension") {
+      return {
+        ok: false,
+        enabled: true,
+        levelOfControl: beforeState.levelOfControl,
+        error: "Another VPN/proxy extension is controlling Chrome proxy settings. Please disable it and try again.",
+      };
+    }
+    if (beforeState?.levelOfControl === "not_controllable") {
+      return {
+        ok: false,
+        enabled: true,
+        levelOfControl: beforeState.levelOfControl,
+        error: "Chrome proxy settings are locked by browser/device policy.",
+      };
+    }
+  }
+
+  const state = await chrome.storage.local.get([
+    STORAGE_LAST_APPLIED_PROXY_KEY,
+    STORAGE_PAC_REVISION_KEY,
+  ]);
+  const prevKey = state[STORAGE_LAST_APPLIED_PROXY_KEY] || null;
   const nextKey = getProxyKey(proxyConfig);
-  const proxyChanged = Boolean(options.forceReset || (lastAppliedProxyKey && lastAppliedProxyKey !== nextKey));
-  if (proxyChanged) {
-    proxyAuthRetries.clear();
-    await clearProxySettings();
-    try {
-      if (chrome.webRequest?.handlerBehaviorChanged) {
-        chrome.webRequest.handlerBehaviorChanged();
-      }
-    } catch {}
-  }
+  const prevParts = parseProxyKeyParts(prevKey);
+  const nextParts = parseProxyKeyParts(nextKey);
+  const sameHostPortWarning = Boolean(
+    prevKey &&
+      prevKey !== nextKey &&
+      prevParts.hostPort &&
+      prevParts.hostPort === nextParts.hostPort &&
+      prevParts.username !== nextParts.username
+  );
+  const proxyChanged = Boolean(options.forceReset || (prevKey && prevKey !== nextKey));
 
-  pacRevision += 1;
+  const nextPacRev = (Number(state[STORAGE_PAC_REVISION_KEY]) || 0) + 1;
   const pacDirective = proxyConfig?.scheme === "https" ? "HTTPS" : "PROXY";
   const pacData = `
-    // rev=${pacRevision}-${Date.now()}
+    // rev=${nextPacRev}-${Date.now()}
     function FindProxyForURL(url, host) {
       host = (host || "").toLowerCase();
       if (
@@ -643,6 +739,7 @@ async function applyProxySettings(proxyConfig, options = {}) {
   `;
 
   try {
+    // Atomic replacement: do NOT call clearProxySettings() first, which would briefly leak DIRECT traffic.
     await chrome.proxy.settings.set({
       value: {
         mode: "pac_script",
@@ -650,10 +747,276 @@ async function applyProxySettings(proxyConfig, options = {}) {
       },
       scope: "regular",
     });
-    lastAppliedProxyKey = nextKey;
+
+    if (proxyChanged) {
+      proxyAuthRetries.clear();
+      await chrome.storage.local.remove([STORAGE_LAST_VERIFIED_PROXY_KEY]);
+      try {
+        if (chrome.webRequest?.handlerBehaviorChanged) {
+          await chrome.webRequest.handlerBehaviorChanged();
+        }
+      } catch {}
+    }
+
+    // Confirm Chrome actually applied our PAC script
+    let levelOfControl = "controlled_by_this_extension";
+    let mode = "pac_script";
+    if (chrome.proxy?.settings?.get) {
+      const afterState = await chrome.proxy.settings.get({});
+      levelOfControl = afterState?.levelOfControl || levelOfControl;
+      mode = afterState?.value?.mode || mode;
+      if (levelOfControl !== "controlled_by_this_extension" || mode !== "pac_script") {
+        return {
+          ok: false,
+          enabled: true,
+          levelOfControl,
+          mode,
+          error: `Proxy could not take control (levelOfControl=${levelOfControl}, mode=${mode}). Disable conflicting VPN/proxy extensions.`,
+        };
+      }
+    }
+
+    await chrome.storage.local.set({
+      [STORAGE_LAST_APPLIED_PROXY_KEY]: nextKey,
+      [STORAGE_PAC_REVISION_KEY]: nextPacRev,
+      ...(proxyChanged || !prevKey ? { [STORAGE_PROXY_SWITCHED_AT_KEY]: Date.now() } : {}),
+    });
+
+    return {
+      ok: true,
+      enabled: true,
+      proxyKey: nextKey,
+      proxyChanged,
+      sameHostPortWarning,
+      levelOfControl,
+      mode,
+    };
   } catch (e) {
     console.warn("[UddoktaBD] Failed to apply ChatGPT proxy settings:", e);
+    return {
+      ok: false,
+      enabled: true,
+      error: e?.message || "Failed to apply proxy settings.",
+    };
   }
+}
+
+async function ensureProxyReadyForConfig(config, options = {}) {
+  return runProxyMutation(async () => {
+    const proxy = config?.proxy;
+    const requireVerify = options.requireVerify !== false;
+    const reuseWithinMs = Number(options.reuseVerifiedWithinMs || 0);
+    const forceReset = Boolean(options.forceReset);
+
+    if (!proxy || !proxy.enabled) {
+      const applyRes = await applyProxySettings(proxy || { enabled: false }, { forceReset });
+      if (!applyRes.ok) {
+        return { ok: false, error: applyRes.error || "Failed to clear proxy settings." };
+      }
+      if (proxy?.misconfigured) {
+        return {
+          ok: false,
+          proxyEnabled: false,
+          error: "Dedicated proxy is enabled for this tool, but no valid proxy host/port is configured.",
+        };
+      }
+      return {
+        ok: true,
+        proxyEnabled: false,
+        proxyScope: proxy?.scope || "global",
+        appliedConfig: config,
+      };
+    }
+
+    const nextKey = getProxyKey(proxy);
+    const host = String(proxy.host || "").trim();
+    const port = Number(proxy.port || 0);
+    if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) {
+      return {
+        ok: false,
+        proxyEnabled: true,
+        error: "Invalid proxy host or port configured for this tool.",
+      };
+    }
+
+    // Apply atomically (or re-confirm control if already applied)
+    const applyRes = await applyProxySettings(proxy, { forceReset });
+    if (!applyRes.ok) {
+      return {
+        ok: false,
+        proxyEnabled: true,
+        error: applyRes.error || "Failed to activate proxy settings.",
+      };
+    }
+
+    if (!requireVerify) {
+      return {
+        ok: true,
+        proxyEnabled: true,
+        proxyScope: proxy.scope || "global",
+        host,
+        port,
+        sameHostPortWarning: applyRes.sameHostPortWarning,
+        appliedConfig: config,
+      };
+    }
+
+    // Fast path: reuse freshly verified probe for the exact same proxy key (e.g. pre-switched on access page)
+    if (!forceReset && !applyRes.proxyChanged && reuseWithinMs > 0) {
+      const verState = await chrome.storage.local.get(STORAGE_LAST_VERIFIED_PROXY_KEY);
+      const cached = verState[STORAGE_LAST_VERIFIED_PROXY_KEY];
+      if (
+        cached &&
+        cached.key === nextKey &&
+        cached.ip &&
+        Date.now() - Number(cached.verifiedAt || 0) < reuseWithinMs
+      ) {
+        return {
+          ok: true,
+          reused: true,
+          proxyEnabled: true,
+          proxyScope: proxy.scope || "global",
+          host,
+          port,
+          ip: cached.ip,
+          loc: cached.loc || "",
+          sameHostPortWarning: applyRes.sameHostPortWarning,
+          appliedConfig: config,
+        };
+      }
+    }
+
+    // Brief settle delay when switching to a brand-new PAC script so Chrome routes the probe cleanly
+    if (applyRes.proxyChanged) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    let probe = await probeChatGptTrace(6500);
+    if (!probe.ok && applyRes.proxyChanged) {
+      await new Promise((r) => setTimeout(r, 400));
+      probe = await probeChatGptTrace(6500);
+    }
+
+    if (probe.ok) {
+      const ipM = probe.traceText.match(/^ip=(.+)$/m);
+      const locM = probe.traceText.match(/^loc=(.+)$/m);
+      const ip = ipM ? ipM[1].trim() : "Connected";
+      const loc = locM ? locM[1].trim() : "";
+      await chrome.storage.local.set({
+        [STORAGE_LAST_VERIFIED_PROXY_KEY]: {
+          key: nextKey,
+          ip,
+          loc,
+          verifiedAt: Date.now(),
+        },
+        uddoktabd_proxy_restart_required: false,
+      });
+      return {
+        ok: true,
+        proxyEnabled: true,
+        proxyScope: proxy.scope || "global",
+        host,
+        port,
+        ip,
+        loc,
+        sameHostPortWarning: applyRes.sameHostPortWarning,
+        appliedConfig: config,
+      };
+    }
+
+    // Active proxy probe failed -> attempt pool failover scoped strictly to this tool/proxy
+    const failoverRes = await failoverToNextWorkingProxy(probe.error || "pre_launch_probe_failed", {
+      expectedToolId: config?.activeToolId || proxy?.toolId || null,
+      expectedProxyKey: nextKey,
+    });
+    if (failoverRes?.rotated && !failoverRes?.restartRequired && failoverRes?.traceText) {
+      const ipM = failoverRes.traceText.match(/^ip=(.+)$/m);
+      const locM = failoverRes.traceText.match(/^loc=(.+)$/m);
+      const ip = ipM ? ipM[1].trim() : "Connected";
+      const loc = locM ? locM[1].trim() : "";
+      const latestConfig = await getStoredExtensionConfig();
+      const latestKey = getProxyKey(latestConfig?.proxy);
+      await chrome.storage.local.set({
+        [STORAGE_LAST_VERIFIED_PROXY_KEY]: {
+          key: latestKey,
+          ip,
+          loc,
+          verifiedAt: Date.now(),
+        },
+      });
+      return {
+        ok: true,
+        rotated: true,
+        proxyEnabled: true,
+        proxyScope: latestConfig?.proxy?.scope || proxy.scope || "global",
+        host: latestConfig?.proxy?.host || host,
+        port: Number(latestConfig?.proxy?.port || port),
+        ip,
+        loc,
+        sameHostPortWarning: applyRes.sameHostPortWarning,
+        appliedConfig: latestConfig,
+      };
+    }
+
+    if (failoverRes?.restartRequired) {
+      return {
+        ok: false,
+        restartRequired: true,
+        proxyEnabled: true,
+        error: "Proxy rotated to a new account on the same host:port. Restart Chrome once to clear cached proxy auth before launching.",
+      };
+    }
+
+    if (applyRes.sameHostPortWarning) {
+      return {
+        ok: false,
+        restartRequired: true,
+        sameHostPortWarning: true,
+        proxyEnabled: true,
+        error: `Proxy switch failed (${probe.error || "auth/tunnel error"}). Previous account shared the same ${host}:${port}—restart Chrome once or use a separate host:port per account.`,
+      };
+    }
+
+    return {
+      ok: false,
+      proxyEnabled: true,
+      error: `Proxy check failed (${probe.error || `HTTP ${probe.status || "error"}`}). Blocked before setting cookies to avoid leaking your real IP.`,
+    };
+  });
+}
+
+async function handleSwitchToolProxy(payload) {
+  payload = payload || {};
+  const targetUrl = payload.targetUrl || "";
+  const isChatGptTarget = !targetUrl || urlMatchesDomain(targetUrl, ["chatgpt.com", "openai.com"]);
+
+  syncGeneration += 1;
+
+  const incomingCfg = payload.extensionConfig
+    ? payload.toolId && !payload.extensionConfig.activeToolId
+      ? { ...payload.extensionConfig, activeToolId: String(payload.toolId) }
+      : payload.extensionConfig
+    : null;
+
+  if (!incomingCfg) {
+    return { ok: false, error: "Missing extensionConfig for proxy switch." };
+  }
+
+  const savedConfig = await applyAndSaveExtensionConfig(incomingCfg, {
+    skipProxyApply: true,
+    allowClearActiveTool: Boolean(incomingCfg.activeToolId),
+  });
+
+  const ready = await ensureProxyReadyForConfig(savedConfig, {
+    requireVerify: isChatGptTarget && Boolean(savedConfig?.proxy?.enabled),
+    reuseVerifiedWithinMs: 15000,
+    forceReset: Boolean(payload.forceReset),
+  });
+
+  return {
+    ...ready,
+    toolId: savedConfig?.activeToolId || payload.toolId || null,
+  };
 }
 
 async function getStoredExtensionConfig() {
@@ -676,7 +1039,7 @@ async function getStoredExtensionConfig() {
   );
 }
 
-async function applyAndSaveExtensionConfig(incomingConfig) {
+async function applyAndSaveExtensionConfig(incomingConfig, options = {}) {
   const existing = await getStoredExtensionConfig();
   const hasIncomingProject = Boolean(incomingConfig?.chatgptProject);
   const incomingProjects =
@@ -684,15 +1047,23 @@ async function applyAndSaveExtensionConfig(incomingConfig) {
       ? incomingConfig.chatgptProjects
       : null;
 
+  const hasIncomingActiveTool =
+    incomingConfig && Object.prototype.hasOwnProperty.call(incomingConfig, "activeToolId");
+  let nextActiveToolId = existing.activeToolId || null;
+  if (hasIncomingActiveTool) {
+    if (incomingConfig.activeToolId) {
+      nextActiveToolId = String(incomingConfig.activeToolId);
+    } else if (options.allowClearActiveTool) {
+      nextActiveToolId = null;
+    }
+  }
+
   const merged = {
     isAdmin:
       typeof incomingConfig?.isAdmin === "boolean"
         ? incomingConfig.isAdmin
         : Boolean(existing.isAdmin),
-    activeToolId:
-      incomingConfig && Object.prototype.hasOwnProperty.call(incomingConfig, "activeToolId")
-        ? incomingConfig.activeToolId || null
-        : existing.activeToolId || null,
+    activeToolId: nextActiveToolId,
     userAgent:
       typeof incomingConfig?.userAgent === "string" && incomingConfig.userAgent.trim()
         ? incomingConfig.userAgent.trim()
@@ -723,11 +1094,11 @@ async function applyAndSaveExtensionConfig(incomingConfig) {
 
   await chrome.storage.local.set({ uddoktabd_extension_config: merged });
   await applyUserAgentRules(merged.userAgent);
-  if (merged.proxy) {
+  if (!options.skipProxyApply && merged.proxy) {
     await applyProxySettings(merged.proxy);
   }
   console.log(
-    `[UddoktaBD] Config applied (Proxy: ${merged.proxy?.enabled ? `${merged.proxy.scheme}://${merged.proxy.host}:${merged.proxy.port}` : "off"}, UA: ${merged.userAgent})`
+    `[UddoktaBD] Config applied (Tool: ${merged.activeToolId || "global"}, Proxy: ${merged.proxy?.enabled ? `${merged.proxy.scheme}://${merged.proxy.host}:${merged.proxy.port}` : "off"}, UA: ${merged.userAgent})`
   );
   return merged;
 }
@@ -869,6 +1240,16 @@ async function failoverToNextWorkingProxy(reason, options = {}) {
         return { ok: false, rotated: false };
       }
 
+      // Guard: do not rotate a different tool's proxy pool if a stale tab errored after switching
+      const currentToolId = config?.activeToolId || proxy?.toolId || null;
+      const currentProxyKey = getProxyKey(proxy);
+      if (options.expectedToolId && currentToolId && String(options.expectedToolId) !== String(currentToolId)) {
+        return { ok: false, rotated: false, ignored: "tool_changed" };
+      }
+      if (options.expectedProxyKey && options.expectedProxyKey !== currentProxyKey) {
+        return { ok: false, rotated: false, ignored: "proxy_changed" };
+      }
+
       // For softer network errors (e.g. reset/timeout), verify ChatGPT trace really fails first
       if (options.verifyFirst) {
         const probe = await probeChatGptTrace(4500);
@@ -1008,10 +1389,24 @@ if (chrome.webRequest?.onErrorOccurred) {
       if (Date.now() - lastProxyFailoverAt < 8000) return;
 
       (async () => {
-        const config = await getStoredExtensionConfig();
+        const st = await chrome.storage.local.get([
+          "uddoktabd_extension_config",
+          STORAGE_PROXY_SWITCHED_AT_KEY,
+        ]);
+        const switchedAt = Number(st[STORAGE_PROXY_SWITCHED_AT_KEY] || 0);
+        // Ignore transient errors from previous tabs/connections immediately after a proxy switch
+        if (switchedAt && Date.now() - switchedAt < 2500) return;
+
+        const config = st.uddoktabd_extension_config || (await getStoredExtensionConfig());
         if (!config?.proxy?.enabled) return;
 
-        const res = await failoverToNextWorkingProxy(details.error, { verifyFirst: !isHard });
+        const expectedToolId = config?.activeToolId || config?.proxy?.toolId || null;
+        const expectedProxyKey = getProxyKey(config.proxy);
+        const res = await failoverToNextWorkingProxy(details.error, {
+          verifyFirst: !isHard,
+          expectedToolId,
+          expectedProxyKey,
+        });
         if (res?.rotated && !res?.restartRequired && details.type === "main_frame" && details.tabId >= 0) {
           try {
             await chrome.tabs.reload(details.tabId);
@@ -1315,6 +1710,7 @@ async function purgeAllToolData() {
 
 
 async function performSync() {
+  const mySyncGen = syncGeneration;
   if (!currentDeviceId) currentDeviceId = await getOrCreateDeviceId();
   const storage = await chrome.storage.local.get(["uddoktabd_user_id", "uddoktabd_offline_logs", "uddoktabd_extension_config"]);
   const currentUserId = storage.uddoktabd_user_id;
@@ -1362,8 +1758,15 @@ async function performSync() {
     if (res.ok) {
        const data = await res.json();
        if (data.action === "PURGE") {
+         syncGeneration += 1;
          await purgeAllToolData();
-         await chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config", "uddoktabd_last_sync"]);
+         await chrome.storage.local.remove([
+           "uddoktabd_user_id",
+           "uddoktabd_extension_config",
+           "uddoktabd_last_sync",
+           STORAGE_LAST_APPLIED_PROXY_KEY,
+           STORAGE_LAST_VERIFIED_PROXY_KEY,
+         ]);
          await chrome.storage.local.set({ uddoktabd_sync_status: data.reason || "purged" });
          
          await fetch(`${BACKEND_URL}/api/extension/sync`, {
@@ -1372,7 +1775,18 @@ async function performSync() {
            body: JSON.stringify({ uid: currentUserId, deviceId: currentDeviceId, version: chrome.runtime.getManifest().version, action: "ACK_PURGE" })
          });
        } else if (data.extensionConfig) {
-         await applyAndSaveExtensionConfig(data.extensionConfig);
+         // Ignore stale sync response if the user switched tools/proxies while this request was in flight
+         if (mySyncGen !== syncGeneration) {
+           console.log("[UddoktaBD] Discarded stale sync response after tool/proxy switch.");
+           return;
+         }
+         const latestCfg = await getStoredExtensionConfig();
+         const latestToolId = latestCfg?.activeToolId || null;
+         if (activeToolId && latestToolId && String(activeToolId) !== String(latestToolId)) {
+           console.log("[UddoktaBD] Discarded sync response for superseded toolId.");
+           return;
+         }
+         await applyAndSaveExtensionConfig(data.extensionConfig, { allowClearActiveTool: false });
          await chrome.storage.local.set({
            uddoktabd_last_sync: Date.now(),
            uddoktabd_sync_status: "synced",
@@ -1808,7 +2222,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
   } else if (message.type === "LOGOUT") {
     console.log("[UddoktaBD Security] LOGOUT message received from website bridge");
-    chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+    syncGeneration += 1;
+    chrome.storage.local.remove([
+      "uddoktabd_user_id",
+      "uddoktabd_extension_config",
+      STORAGE_LAST_APPLIED_PROXY_KEY,
+      STORAGE_LAST_VERIFIED_PROXY_KEY,
+    ]);
     purgeAllToolData().then(() => {
       sendResponse({ ok: true });
     });
@@ -1882,8 +2302,26 @@ if (chrome.runtime.onMessageExternal) {
     }
 
     if (message.type === "LOGOUT") {
-      chrome.storage.local.remove(["uddoktabd_user_id", "uddoktabd_extension_config"]);
+      syncGeneration += 1;
+      chrome.storage.local.remove([
+        "uddoktabd_user_id",
+        "uddoktabd_extension_config",
+        STORAGE_LAST_APPLIED_PROXY_KEY,
+        STORAGE_LAST_VERIFIED_PROXY_KEY,
+      ]);
       purgeAllToolData().then(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (message.type === "SWITCH_TOOL_PROXY") {
+      (async () => {
+        try {
+          const result = await handleSwitchToolProxy(message.payload);
+          sendResponse(result);
+        } catch (error) {
+          sendResponse({ ok: false, error: error?.message || "Failed to switch tool proxy" });
+        }
+      })();
       return true;
     }
 
